@@ -1,5 +1,5 @@
-github.com/Altsync-Technology/Toml-Config-Manager-GO v0.0.0-20261224133346-39abde98e921 h1:wstcmRNpg/LCrv2pwiyJlYEjA424q6Eb/kE/H6/U0wQ=
-github.com/Altsync-Technology/Toml-Config-Manager-GO v0.0.0-20261224133346-39abde98e921/go.mod h1:7aLNdnh/00GaEEET/YIvuw147qLh26E9gscvYDwhv8k=
+github.com/Altsync-Technology/Toml-Config-Manager-GO v0.0.0-20261224133727-320ab7658e1b h1:Rs4Hfwf7FbPzKU8tl/tHGZDtDF/rdNl0Ut1kseRGpyE=
+github.com/Altsync-Technology/Toml-Config-Manager-GO v0.0.0-20261224133727-320ab7658e1b/go.mod h1:7aLNdnh/00GaEEET/YIvuw147qLh26E9gscvYDwhv8k=
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
 golang.org/x/crypto v0.55.0 h1:+KWHjbgOaAQ66dh/YlkZKHlz9ZUlq61AFirAR9ntP8M=
