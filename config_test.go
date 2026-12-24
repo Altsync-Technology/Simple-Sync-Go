@@ -102,3 +102,52 @@ func TestSyncRequiresExistingConfig(t *testing.T) {
 		t.Errorf("sync created a config file: %v", err)
 	}
 }
+
+func TestInitAliases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "custom.toml")
+	err := run([]string{
+		"init", "path", path, "-h", "example.org", "-p=2222", "-pd", "-secret",
+		"-ph", "a=b", "-kh", "known hosts", "--username=host",
+		"-t", `C:\build\dist:/srv/site:echo 'a,b:c'`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := configFile(path).Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := file.Value
+	if config.Host != "example.org" || config.Port != 2222 || config.Username != "host" ||
+		config.Password != "-secret" || config.Passphrase != "a=b" || config.KnownHostsPath != "known hosts" {
+		t.Fatal("option aliases or literal option values did not round-trip")
+	}
+	want := Target{From: `C:\build\dist`, To: "/srv/site", AfterSync: "echo 'a,b:c'"}
+	if len(config.Targets) != 1 || config.Targets[0] != want {
+		t.Fatalf("targets = %+v", config.Targets)
+	}
+}
+
+func TestInitDefaultsAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	for _, options := range [][]string{
+		{"-p", "65536"}, {"-p", "invalid"}, {"-h", " "}, {"-t", "from:"}, {"-t", "from:to\ninvalid"},
+	} {
+		if err := run(append([]string{"init", "-P", dir}, options...)); err == nil {
+			t.Fatalf("accepted invalid arguments %q", options)
+		}
+	}
+	if err := run([]string{"init", "--path=" + dir}); err != nil {
+		t.Fatal(err)
+	}
+	file, err := configFile(filepath.Join(dir, CONFIG_NAME)).Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := defaultConfig()
+	want.Host, want.Username = "127.0.0.1", "root"
+	want.Targets = []Target{{From: "./", To: "/root/target"}}
+	if !reflect.DeepEqual(file.Value, want) {
+		t.Fatalf("unexpected defaults: %+v", file.Value)
+	}
+}

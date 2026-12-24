@@ -14,7 +14,7 @@ cd ssync-go
 go build -trimpath -o .\bin\ssync.exe .
 ```
 
-Go downloads [Toml Config](https://github.com/Altsync-Technology/Toml-Config-Manager-GO) and the SSH library during the build. Add the `bin` directory to your PATH. The executable runs on its own.
+Go downloads [Toml Config](https://github.com/Altsync-Technology/Toml-Config-Manager-GO), [Kong](https://github.com/alecthomas/kong), and the SSH library during the build. Add the `bin` directory to your PATH. The executable runs on its own.
 
 The server needs a shell, `unzip`, `flock`, and the standard utilities `mktemp`, `cat`, `tail`, `rm`, and `mkdir`. Your SSH account needs write access to `/tmp` and the target directory.
 
@@ -51,7 +51,7 @@ Run the following command from the same directory to sync your files.
 ssync sync
 ```
 
-Both commands accept `-P` followed by a config file or a directory containing `sync.toml`. Relative paths are resolved from the current working directory. Run `ssync --help` for all options.
+Both commands accept `-P` followed by a config file or a directory containing `sync.toml`. Relative paths are resolved from the current working directory. Run `ssync --help` to list commands. Use `ssync init --help` or `ssync sync --help` to see their options.
 
 On the first connection, verify the host key fingerprint before entering `y`. Simple Sync also asks before creating a missing target directory.
 

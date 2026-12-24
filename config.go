@@ -13,14 +13,14 @@ import (
 const CONFIG_NAME = "sync.toml"
 
 type SyncConfig struct {
-	Host           string   `toml:"host"`
-	Port           int      `toml:"port"`
-	Username       string   `toml:"username"`
-	Password       string   `toml:"password"`
-	KeyPath        string   `toml:"key_path"`
-	Passphrase     string   `toml:"passphrase"`
-	KnownHostsPath string   `toml:"known_hosts_path"`
-	Targets        []Target `toml:"targets"`
+	Host           string   `toml:"host" short:"h" default:"127.0.0.1" help:"Hostname or IP address."`
+	Port           int      `toml:"port" short:"p" default:"22" help:"SSH port."`
+	Username       string   `toml:"username" short:"u" default:"root" help:"SSH username."`
+	Password       string   `toml:"password" aliases:"pd" help:"SSH password (-pd)."`
+	KeyPath        string   `toml:"key_path" name:"keypath" short:"k" default:"~/.ssh/id_ed25519" help:"Private key file."`
+	Passphrase     string   `toml:"passphrase" aliases:"ph" help:"Private key passphrase (-ph)."`
+	KnownHostsPath string   `toml:"known_hosts_path" name:"knownhosts" aliases:"kh" default:"~/.ssh/known_hosts" help:"OpenSSH known_hosts file (-kh)."`
+	Targets        []Target `toml:"targets" short:"t" sep:"none" default:"./:/root/target" placeholder:"TARGET" help:"LocalDir:RemoteDir[:Command]. Repeat for multiple targets."`
 }
 
 type Target struct {

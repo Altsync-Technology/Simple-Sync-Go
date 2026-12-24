@@ -3,27 +3,30 @@ package main
 import (
 	"bufio"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/alecthomas/kong"
 )
 
-const USAGE = `Usage
-  ssync init [-P path] [options]
-  ssync sync [-P path]
+type CLI struct {
+	Init InitCommand `cmd:"" help:"Create a new config file."`
+	Sync SyncCommand `cmd:"" help:"Upload files to the server."`
+}
 
-  -P,  --path        Config file or directory (default ./sync.toml)
+type ConfigOption struct {
+	Path string `short:"P" default:"." help:"Config file or directory (default: ./sync.toml)."`
+}
 
-Options for init
-  -h,  --host        Hostname or IP address
-  -p,  --port        SSH port
-  -u,  --username    SSH username
-  -pd, --password    SSH password
-  -k,  --keypath     Private key file
-  -ph, --passphrase  Private key passphrase
-  -kh, --knownhosts  OpenSSH known_hosts file
-  -t,  --targets     LocalDir:RemoteDir[:Command] (repeat for multiple targets)`
+type InitCommand struct {
+	ConfigOption
+	SyncConfig
+}
+
+type SyncCommand struct {
+	ConfigOption
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -33,37 +36,73 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Println(USAGE)
-		return nil
-	}
-	command := args[0]
-	if command != "init" && command != "sync" {
-		return fmt.Errorf("unknown command %q. Run ssync --help for usage", command)
-	}
-	config := defaultConfig()
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.Usage = func() { fmt.Println(USAGE) }
-	path := flags.String("path", ".", "")
-	flags.StringVar(path, "P", ".", "")
-	if command == "init" {
-		config.Host, config.Username = "127.0.0.1", "root"
-		registerInitOptions(flags, &config)
-	}
-	if err := parseOptions(flags, args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return err
-	}
-	filename, err := configPath(*path)
+	parser, err := kong.New(&CLI{}, kong.Name("ssync"),
+		kong.Description("Upload directories to a server over SSH."),
+		kong.WithHyphenPrefixedParameters(true))
 	if err != nil {
 		return err
 	}
-	if command == "init" {
-		return config.initFile(filename)
+	// The original init command reserves -h for the host.
+	parser.Model.HelpFlag.Short = 0
+	ctx, err := parser.Parse(legacyArgs(args))
+	if err != nil {
+		return err
 	}
-	file, err := configFile(filename).Open()
+	return ctx.Run()
+}
+
+func legacyArgs(args []string) []string {
+	if len(args) == 0 || args[0] == "-h" {
+		return []string{"--help"}
+	}
+	if args[0] == "help" {
+		return append(args[1:], "--help")
+	}
+
+	// Select - accept bare names and multi-letter aliases such as -pd.
+	out := []string{args[0]}
+	for i := 1; i < len(args); i++ {
+		key, value, inline := strings.Cut(args[i], "=")
+		name := strings.TrimLeft(key, "-")
+		if name == "help" || name == "h" && args[0] == "sync" {
+			return append(out, "--help")
+		}
+		if len(name) == 1 {
+			key = "-" + name
+		} else {
+			key = "--" + name
+		}
+		out = append(out, key)
+		if inline {
+			out = append(out, value)
+		} else if i+1 < len(args) {
+			i++
+			out = append(out, args[i])
+		}
+	}
+	return out
+}
+
+func (opt *ConfigOption) AfterApply() error {
+	path, err := configPath(opt.Path)
+	if err != nil {
+		return err
+	}
+	opt.Path = path
+	return nil
+}
+
+func (cmd InitCommand) Run() error {
+	file, err := configFile(cmd.Path).Create(cmd.SyncConfig)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Created config file", file.FullPath())
+	return nil
+}
+
+func (cmd SyncCommand) Run() error {
+	file, err := configFile(cmd.Path).Open()
 	if err != nil {
 		return err
 	}
@@ -74,73 +113,21 @@ func run(args []string) error {
 	return nil
 }
 
-func registerInitOptions(flags *flag.FlagSet, config *SyncConfig) {
-	flags.StringVar(&config.Host, "host", config.Host, "")
-	flags.IntVar(&config.Port, "port", config.Port, "")
-	flags.StringVar(&config.Username, "username", config.Username, "")
-	flags.StringVar(&config.Password, "password", config.Password, "")
-	flags.StringVar(&config.KeyPath, "keypath", config.KeyPath, "")
-	flags.StringVar(&config.Passphrase, "passphrase", config.Passphrase, "")
-	flags.StringVar(&config.KnownHostsPath, "knownhosts", config.KnownHostsPath, "")
-	flags.Func("targets", "", config.AddTarget)
-	// Select - bind short aliases to the same fields as the long options.
-	for short, name := range map[string]string{
-		"h": "host", "p": "port", "u": "username", "pd": "password",
-		"k": "keypath", "ph": "passphrase", "kh": "knownhosts", "t": "targets",
-	} {
-		flags.Var(flags.Lookup(name).Value, short, "")
-	}
-}
-
-func parseOptions(flags *flag.FlagSet, args []string) error {
-	// Select - normalize legacy bare option names without changing their values.
-	for i := 0; i < len(args); i++ {
-		name, _, hasValue := strings.Cut(args[i], "=")
-		if len(name) > 1 && flags.Lookup(name) != nil {
-			args[i] = "--" + args[i]
-		}
-		if !hasValue {
-			i++
-		}
-	}
-	if err := flags.Parse(args); err != nil {
+func (target *Target) Decode(ctx *kong.DecodeContext) error {
+	var spec string
+	if err := ctx.Scan.PopValueInto("target", &spec); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 {
-		return errors.New("unexpected arguments. Run ssync --help for usage")
-	}
-	return nil
-}
-
-func (config *SyncConfig) AddTarget(spec string) error {
-	// Skip the drive letter and leave colons in the command intact.
 	start := 0
 	if len(spec) >= 3 && spec[1] == ':' && (spec[2] == '\\' || spec[2] == '/') {
 		start = 2
 	}
-	from, rest, hasSeparator := strings.Cut(spec[start:], ":")
+	from, rest, _ := strings.Cut(spec[start:], ":")
 	to, command, _ := strings.Cut(rest, ":")
-	if !hasSeparator || from == "" || to == "" {
+	if from == "" || to == "" {
 		return errors.New("expected LocalDir:RemoteDir[:Command]")
 	}
-	config.Targets = append(config.Targets, Target{
-		From: spec[:start] + from, To: to, AfterSync: command,
-	})
-	return nil
-}
-
-func (config SyncConfig) initFile(path string) error {
-	if len(config.Targets) == 0 {
-		config.Targets = []Target{{From: "./", To: "/root/target"}}
-	}
-	if err := config.Validate(); err != nil {
-		return err
-	}
-	file, err := configFile(path).Create(config)
-	if err != nil {
-		return err
-	}
-	fmt.Println("Created config file", file.FullPath())
+	*target = Target{From: spec[:start] + from, To: to, AfterSync: command}
 	return nil
 }
 
