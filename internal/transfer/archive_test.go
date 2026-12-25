@@ -1,4 +1,4 @@
-package main
+package transfer
 
 import (
 	"archive/zip"
@@ -25,12 +25,12 @@ func TestConcurrentArchives(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(root, "empty"), 0755); err != nil {
 				t.Fatal(err)
 			}
-			for _, filename := range []string{"script.js", "app.jar", CONFIG_NAME} {
+			for _, filename := range []string{"script.js", "app.jar", "sync.toml"} {
 				if err := os.WriteFile(filepath.Join(root, filename), []byte(name), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			source := Source{root: root, excluded: []string{filepath.Join(root, CONFIG_NAME)}}
+			source := LocalDir{root: root, excluded: []string{filepath.Join(root, "sync.toml")}}
 			checkZIP(t, source, name)
 			content, err := os.ReadFile(sentinel)
 			if err != nil || string(content) != "keep" {
@@ -40,7 +40,7 @@ func TestConcurrentArchives(t *testing.T) {
 	}
 }
 
-func checkZIP(t *testing.T, source Source, want string) {
+func checkZIP(t *testing.T, source LocalDir, want string) {
 	t.Helper()
 	var output bytes.Buffer
 	if err := source.writeZIP(&output); err != nil {
@@ -76,7 +76,7 @@ func checkZIP(t *testing.T, source Source, want string) {
 }
 
 func TestUploadFailure(t *testing.T) {
-	source := Source{root: t.TempDir()}
+	source := LocalDir{root: t.TempDir()}
 	reader, writer := io.Pipe()
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)

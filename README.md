@@ -1,6 +1,6 @@
 # Simple Sync
 
-Simple Sync is a small command-line application that uploads directories to a server over SSH.
+Simple Sync is a command-line application that uploads and downloads directories and runs remote commands over SSH.
 
 ## Installation
 
@@ -11,16 +11,16 @@ Install Go 1.25 or later, then clone the repository and build `ssync.exe`.
 ```powershell
 git clone https://github.com/Altsync-Technology/Simple-Sync-Go.git ssync-go
 cd ssync-go
-go build -trimpath -o .\bin\ssync.exe .
+go build -trimpath -o .\bin\ssync.exe ./cmd/ssync
 ```
 
-Go downloads [Toml Config](https://github.com/Altsync-Technology/Toml-Config-Manager-GO), [Kong](https://github.com/alecthomas/kong), and the SSH library during the build. Add the `bin` directory to your PATH. The executable runs on its own.
+Go downloads the dependencies during the build. Add the `bin` directory to your PATH. The executable runs on its own.
 
-The server needs a shell, `unzip`, `flock`, and the standard utilities `mktemp`, `cat`, `tail`, `rm`, and `mkdir`. Your SSH account needs write access to `/tmp` and the target directory.
+The server needs an SSH shell. Both transfer directions use `flock`. Uploads require `unzip`, `mktemp`, `cat`, `tail`, `rm`, `mkdir`, and write access to `/tmp` and the target directory. Downloads require `tar` and read access to the remote directory.
 
 ## Usage
 
-Run the following command in your project directory to create `sync.toml`. If you already have a config file, you can skip this step.
+Run the following command in your project directory to create `sync.toml`. Running it again fills in missing settings without replacing existing values, including empty strings. It preserves comments and custom keys. Formatting may change when settings are added.
 
 ```powershell
 ssync init
@@ -32,31 +32,68 @@ Edit the config file to set the server address and the directories you want to s
 host = "example.org"
 port = 22
 username = "deploy"
-password = ""
+password = "" # Prefer SSH keys. Avoid storing a password in plain text.
 key_path = "~/.ssh/id_ed25519"
 passphrase = ""
 known_hosts_path = "~/.ssh/known_hosts"
 
+[commands]
+logs = "cd ~/some && docker compose logs -f"
+
 [[targets]]
-from = "./some_folder"
-to = "/www/abc"
-after_sync = ""
+local = "./dist"
+remote = "/www/abc"
+after_push = ""
+after_pull = ""
 ```
 
-Use `password` for password authentication or `key_path` for a private key. Set `passphrase` if the key is encrypted. The config file stores these values in plain text.
+Prefer SSH key authentication. The config file stores both `password` and `passphrase` in plain text. If both a password and a key are configured, Simple Sync tries the password first. Verify the host key fingerprint before accepting a new server. Only use config files you trust.
 
-Run the following command from the same directory to sync your files.
+### Select a config file
+
+Use `-P` or `--path` with a file or directory. A directory selects the `sync.toml` inside it. Local relative paths are resolved from the current working directory. Use `-f` or `--file` before or after the command to specify a path or a unique TOML filename prefix.
+
+If the directory contains both `pet.toml` and `pig.toml`, `-f p` lists both matches and exits. Use `-f pe` for `pet.toml` or `-f pi` for `pig.toml`. Use a complete filename to create a new config.
 
 ```powershell
-ssync sync
+ssync init -f pet.toml
+ssync push -f pe --dry-run
+ssync -f ./sync.toml exec logs
 ```
 
-Both commands accept `-P` followed by a config file or a directory containing `sync.toml`. Relative paths are resolved from the current working directory. Run `ssync --help` to list commands. Use `ssync init --help` or `ssync sync --help` to see their options.
+### Transfer directories
 
-On the first connection, verify the host key fingerprint before entering `y`. Simple Sync also asks before creating a missing target directory.
+```powershell
+ssync push
+ssync pull --target dist
+ssync pull --no-overwrite
+ssync push --dry-run
+```
 
-Add a `[[targets]]` section for each directory. Simple Sync processes them in order and runs each `after_sync` command in the remote directory after extraction. A failure stops the remaining targets. Only use config files you trust.
+Each `[[targets]]` entry pairs a local and remote directory. `push` uploads the local contents and runs `after_push` in the remote directory. `pull` downloads the remote contents and runs `after_pull` in the local directory using `cmd.exe` on Windows or `/bin/sh` on Unix. Commands run after a successful transfer, even when `--no-overwrite` skips files. A failure stops subsequent targets.
 
-Simple Sync streams a ZIP archive over SSH without creating a local ZIP file. It skips the active config file, private key and known hosts file. Symbolic links and special files are unsupported.
+By default, both commands process all targets in order, replace matching files, and keep unrelated files. Use `--target` with a unique local directory name or its configured path. Use `--no-overwrite` to keep existing files. Use `--dry-run` to preview the selected directories and commands offline. The preview does not compare individual files.
 
-Concurrent uploads use separate temporary files on the server. Each process locks the target directory while extracting files and running its command. Files with matching names are overwritten. Other files are left in place. Changes already made are kept if extraction or the command fails.
+Uploads stream a ZIP archive over SSH and use separate temporary files on the server. Simple Sync asks before creating a missing remote directory. Downloads stream a tar archive into a temporary directory under the local destination. Existing files are updated only after the remote archive command succeeds. A failure during the final merge or a hook can leave changes in place.
+
+Transfers skip the active local config file, private key, and known hosts file. Use regular files and directories. Archive links and special files are unsupported. Concurrent readers share a directory lock. Writers hold an exclusive lock through the corresponding hook.
+
+### Run remote commands
+
+```powershell
+ssync exec logs
+ssync exec "cd ~/some && docker compose logs -f"
+ssync exec --no-keepalive "cd ~/some && docker compose restart"
+```
+
+`exec` looks up the command in `[commands]`. If there is no matching alias, it runs the supplied command in the remote shell. Quote shell expressions so your local shell leaves them intact. Standard output and standard error stream directly to the console.
+
+By default, `exec` sends an SSH keepalive every 10 seconds. If the connection drops or a keepalive goes unanswered for 10 seconds, it retries at fixed 2-second intervals and starts the command again. Press Ctrl+C to stop. A completed command, a remote exit code, an authentication failure, or a host key mismatch stops the session.
+
+Reconnecting can repeat log lines or other effects of the command. Use `--no-keepalive` to disable both keepalives and retries for one-time operations.
+
+### Compatibility
+
+`ssync sync` is deprecated and still runs `ssync push`. Existing `from` and `to` settings map to `local` and `remote`. The deprecated `after_sync` command runs only after uploads. Use `after_push` instead. New keys take precedence, including an empty `after_push`. Running `ssync init` adds missing new keys using the corresponding legacy values.
+
+Run `ssync --help` to list commands or `ssync <command> --help` to see command options.

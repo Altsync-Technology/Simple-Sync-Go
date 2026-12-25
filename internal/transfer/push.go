@@ -1,4 +1,4 @@
-package main
+package transfer
 
 import (
 	"bufio"
@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/Altsync-Technology/Simple-Sync-Go/internal/config"
+	"github.com/Altsync-Technology/Simple-Sync-Go/internal/remote"
 )
 
 // Receive in parallel. Only extraction and the hook need exclusive access.
@@ -26,81 +29,37 @@ fi
 CDPATH='' cd "$1"
 exec 9<.
 flock -x 9
-unzip -oq "$archive"
+unzip "$3" "$archive"
 if [ -n "$2" ]; then
-    echo "Running after_sync..."
+    echo "Running after_push..."
     "${SHELL:-/bin/sh}" -c "$2" 9<&-
 fi`
 
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
-}
-
 func remotePath(name string) string {
 	if name == "~" || strings.HasPrefix(name, "~/") {
-		return `"$HOME"` + shellQuote(name[1:])
+		return `"$HOME"` + remote.Quote(name[1:])
 	}
 	if strings.HasPrefix(name, "-") {
 		name = "./" + name
 	}
-	return shellQuote(name)
+	return remote.Quote(name)
 }
 
-func (target Target) receiveCommand() string {
-	return "sh -c " + shellQuote(RECEIVE_SCRIPT) + " ssync " +
-		remotePath(target.To) + " " + shellQuote(target.AfterSync)
+func receiveCommand(target config.Target, noOverwrite bool) string {
+	options := "-oq"
+	if noOverwrite {
+		options = "-nq"
+	}
+	return "sh -c " + remote.Quote(RECEIVE_SCRIPT) + " ssync " +
+		remotePath(target.Remote) + " " + remote.Quote(target.AfterPush) + " " + options
 }
 
-func (config SyncConfig) syncTargets(filename string, input *bufio.Scanner) (err error) {
-	if err := config.Validate(); err != nil {
+func (local LocalDir) push(client *ssh.Client, input *bufio.Scanner, target config.Target, noOverwrite bool) error {
+	if err := ensureDirectory(client, target.Remote, input); err != nil {
 		return err
 	}
-	excluded := []string{filename}
-	// Select - match credential paths against absolute source paths.
-	for _, name := range []string{config.KeyPath, config.KnownHostsPath} {
-		if name == "" {
-			continue
-		}
-		path, err := localPath(name)
-		if err != nil {
-			return err
-		}
-		excluded = append(excluded, path)
-	}
-	client, err := connect(config, input)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, client.Close()) }()
-
-	// Preserve target order because a hook may prepare the next deployment.
-	for _, target := range config.Targets {
-		if err := target.sync(client, input, excluded); err != nil {
-			return fmt.Errorf("sync %q to %q: %w", target.From, target.To, err)
-		}
-	}
-	return nil
-}
-
-func (target Target) sync(client *ssh.Client, input *bufio.Scanner, excluded []string) error {
-	root, err := localPath(target.From)
-	if err != nil {
-		return err
-	}
-	info, err := os.Lstat(root)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", root)
-	}
-	if err := ensureDirectory(client, target.To, input); err != nil {
-		return err
-	}
-
-	fmt.Printf("Uploading %s to %s...\n", root, target.To)
-	source := Source{root: root, excluded: excluded}
-	return source.upload(client, target.receiveCommand())
+	fmt.Printf("Uploading %s to %s...\n", local.root, target.Remote)
+	return local.upload(client, receiveCommand(target, noOverwrite))
 }
 
 func ensureDirectory(client *ssh.Client, name string, input *bufio.Scanner) error {
@@ -113,7 +72,7 @@ func ensureDirectory(client *ssh.Client, name string, input *bufio.Scanner) erro
 	if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 1 {
 		return fmt.Errorf("check remote directory: %w", err)
 	}
-	if err := confirm(input, fmt.Sprintf("Create remote directory %q?", name)); err != nil {
+	if err := remote.Confirm(input, fmt.Sprintf("Create remote directory %q?", name)); err != nil {
 		return err
 	}
 	return runCommand(client, "mkdir -p "+path)
@@ -124,24 +83,17 @@ func runCommand(client *ssh.Client, command string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer closeSession(session, &err)
+	defer remote.CloseSession(session, &err)
 	session.Stderr = os.Stderr
 	return session.Run(command)
 }
 
-func closeSession(session *ssh.Session, err *error) {
-	// The peer normally closes the channel before Wait returns.
-	if closeErr := session.Close(); !errors.Is(closeErr, io.EOF) {
-		*err = errors.Join(*err, closeErr)
-	}
-}
-
-func (source Source) upload(client *ssh.Client, command string) (err error) {
+func (source LocalDir) upload(client *ssh.Client, command string) (err error) {
 	session, err := client.NewSession()
 	if err != nil {
 		return err
 	}
-	defer closeSession(session, &err)
+	defer remote.CloseSession(session, &err)
 	session.Stdout, session.Stderr = os.Stdout, os.Stderr
 	stdin, err := session.StdinPipe()
 	if err != nil {

@@ -1,47 +1,64 @@
-package main
+package remote
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/Altsync-Technology/Simple-Sync-Go/internal/config"
+	"github.com/Altsync-Technology/Simple-Sync-Go/internal/local"
 )
 
-func connect(config SyncConfig, input *bufio.Scanner) (*ssh.Client, error) {
-	verifyHost, err := hostKeyCallback(config.KnownHostsPath, input)
+func Connect(ctx context.Context, cfg config.SyncConfig, input *bufio.Scanner) (*ssh.Client, error) {
+	verifyHost, err := hostKeyCallback(cfg.KnownHostsPath, input)
 	if err != nil {
 		return nil, fmt.Errorf("load known_hosts: %w", err)
 	}
 	var methods []ssh.AuthMethod
-	if config.Password != "" {
-		methods = append(methods, ssh.Password(config.Password))
+	if cfg.Password != "" {
+		methods = append(methods, ssh.Password(cfg.Password))
 	}
-	if config.KeyPath != "" {
+	if cfg.KeyPath != "" {
 		// Read the private key only if password authentication did not succeed.
-		methods = append(methods, ssh.PublicKeysCallback(config.loadSigners))
+		methods = append(methods, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) { return loadSigners(cfg) }))
 	}
-	address := net.JoinHostPort(config.Host, strconv.Itoa(config.Port))
-	client, err := ssh.Dial("tcp", address, &ssh.ClientConfig{
-		User:            config.Username,
+	address := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	dialer := net.Dialer{Timeout: 15 * time.Second}
+	socket, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { socket.Close() })
+	defer stop()
+	if err := socket.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return nil, errors.Join(err, socket.Close())
+	}
+	conn, channels, requests, err := ssh.NewClientConn(socket, address, &ssh.ClientConfig{
+		User:            cfg.Username,
 		Auth:            methods,
 		HostKeyCallback: verifyHost,
-		Timeout:         15 * time.Second,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", address, err)
 	}
-	return client, nil
+	if err := socket.SetDeadline(time.Time{}); err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	return ssh.NewClient(conn, channels, requests), nil
 }
 
-func (config SyncConfig) loadSigners() ([]ssh.Signer, error) {
-	path, err := localPath(config.KeyPath)
+func loadSigners(cfg config.SyncConfig) ([]ssh.Signer, error) {
+	path, err := local.Path(cfg.KeyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -51,8 +68,8 @@ func (config SyncConfig) loadSigners() ([]ssh.Signer, error) {
 	}
 	signer, err := ssh.ParsePrivateKey(key)
 	var missing *ssh.PassphraseMissingError
-	if errors.As(err, &missing) && config.Passphrase != "" {
-		signer, err = ssh.ParsePrivateKeyWithPassphrase(key, []byte(config.Passphrase))
+	if errors.As(err, &missing) && cfg.Passphrase != "" {
+		signer, err = ssh.ParsePrivateKeyWithPassphrase(key, []byte(cfg.Passphrase))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("parse private key %s: %w", path, err)
@@ -61,7 +78,7 @@ func (config SyncConfig) loadSigners() ([]ssh.Signer, error) {
 }
 
 func hostKeyCallback(name string, input *bufio.Scanner) (ssh.HostKeyCallback, error) {
-	path, err := localPath(name)
+	path, err := local.Path(name)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +102,7 @@ func hostKeyCallback(name string, input *bufio.Scanner) (ssh.HostKeyCallback, er
 		}
 		question := fmt.Sprintf("Unknown host %s. Save %s key with fingerprint %s?",
 			address, key.Type(), fingerprint)
-		if err := confirm(input, question); err != nil {
+		if err := Confirm(input, question); err != nil {
 			return err
 		}
 		return appendHostKey(path, address, key)
@@ -104,4 +121,18 @@ func appendHostKey(path, address string, key ssh.PublicKey) error {
 	line := knownhosts.Line([]string{address}, key)
 	_, err = file.WriteString("\n" + line + "\n")
 	return errors.Join(err, file.Close())
+}
+
+func Confirm(input *bufio.Scanner, question string) error {
+	fmt.Fprintf(os.Stderr, "%s (y/n) ", question)
+	if !input.Scan() {
+		if err := input.Err(); err != nil {
+			return fmt.Errorf("read confirmation: %w", err)
+		}
+		return errors.New("no confirmation received")
+	}
+	if !strings.EqualFold(strings.TrimSpace(input.Text()), "y") {
+		return errors.New("sync cancelled")
+	}
+	return nil
 }

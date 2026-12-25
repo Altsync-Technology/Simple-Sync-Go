@@ -1,4 +1,4 @@
-package main
+package transfer
 
 import (
 	"archive/zip"
@@ -14,12 +14,12 @@ import (
 	"strings"
 )
 
-type Source struct {
+type LocalDir struct {
 	root     string
 	excluded []string
 }
 
-func (source Source) writeZIP(output io.Writer) error {
+func (source LocalDir) writeZIP(output io.Writer) error {
 	buffer := bufio.NewWriterSize(output, 128*1024)
 	archive := zip.NewWriter(buffer)
 	// The receiver must distinguish a completed ZIP from an interrupted SSH stream.
@@ -59,7 +59,7 @@ func (source Source) writeZIP(output io.Writer) error {
 	return buffer.Flush()
 }
 
-func (source Source) isExcluded(path string) bool {
+func (source LocalDir) isExcluded(path string) bool {
 	// Where - keep the active config and SSH credentials out of the upload.
 	for _, excluded := range source.excluded {
 		if path == excluded || (runtime.GOOS == "windows" && strings.EqualFold(path, excluded)) {
@@ -69,7 +69,7 @@ func (source Source) isExcluded(path string) bool {
 	return false
 }
 
-func (source Source) addEntry(archive *zip.Writer, path string, entry fs.DirEntry) error {
+func (source LocalDir) addEntry(archive *zip.Writer, path string, entry fs.DirEntry) error {
 	info, err := entry.Info()
 	if err != nil {
 		return err
