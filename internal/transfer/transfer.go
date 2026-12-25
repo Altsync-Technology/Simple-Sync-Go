@@ -40,17 +40,9 @@ func (cmd Options) Transfer(command, filename string, cfg config.SyncConfig, inp
 		return nil
 	}
 
-	excluded := []string{filename}
-	// Select - exclude the same local files in both directions.
-	for _, name := range []string{cfg.KeyPath, cfg.KnownHostsPath} {
-		if name == "" {
-			continue
-		}
-		path, err := local.Path(name)
-		if err != nil {
-			return err
-		}
-		excluded = append(excluded, path)
+	excluded, err := exclusions(filename, cfg)
+	if err != nil {
+		return err
 	}
 	client, err := remote.Connect(context.Background(), cfg, input)
 	if err != nil {
@@ -70,6 +62,22 @@ func (cmd Options) Transfer(command, filename string, cfg config.SyncConfig, inp
 		}
 	}
 	return nil
+}
+
+func exclusions(filename string, cfg config.SyncConfig) ([]string, error) {
+	excluded := []string{filename}
+	// Select - exclude the same local files in both directions.
+	for _, name := range []string{cfg.KeyPath, cfg.KnownHostsPath} {
+		if name == "" {
+			continue
+		}
+		path, err := local.Path(name)
+		if err != nil {
+			return nil, err
+		}
+		excluded = append(excluded, path)
+	}
+	return excluded, nil
 }
 
 func (cmd Options) preview(target config.Target, command, host string) {
@@ -122,5 +130,9 @@ func (dir LocalDir) transfer(client *ssh.Client, input *bufio.Scanner, target co
 	if command == "pull" {
 		return dir.pull(client, target, noOverwrite)
 	}
-	return dir.push(client, input, target, noOverwrite)
+	err = dir.push(client, input, target, noOverwrite)
+	if logErr := remote.RecordPush(client, target.Remote, err); logErr != nil {
+		fmt.Fprintln(os.Stderr, "Warning: could not record deployment:", logErr)
+	}
+	return err
 }

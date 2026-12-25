@@ -16,12 +16,12 @@ func TestReconnectOnlyOnDisconnect(t *testing.T) {
 		io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, os.ErrDeadlineExceeded,
 		&ssh.ExitMissingError{}, &net.OpError{Op: "dial", Err: errors.New("unreachable")},
 	} {
-		if !disconnected(fmt.Errorf("SSH: %w", err)) {
+		if !Disconnected(fmt.Errorf("SSH: %w", err)) {
 			t.Errorf("did not retry %v", err)
 		}
 	}
 	for _, err := range []error{nil, &ssh.ExitError{}, errors.New("host key mismatch"), os.ErrNotExist} {
-		if disconnected(err) {
+		if Disconnected(err) {
 			t.Errorf("unexpected retry for %v", err)
 		}
 	}

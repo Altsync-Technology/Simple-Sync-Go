@@ -24,12 +24,19 @@ type CLI struct {
 	Push    TransferCommand  `cmd:"" help:"Upload local directories to the server."`
 	Pull    TransferCommand  `cmd:"" help:"Download remote directories to this computer."`
 	Exec    ExecCommand      `cmd:"" help:"Run a remote command or a [commands] alias and stream its output."`
+	SSH     SSHCommand       `cmd:"" name:"ssh" help:"Open an interactive SSH shell."`
+	Tunnel  TunnelCommand    `cmd:"" help:"Forward a local loopback port over SSH."`
+	History HistoryCommand   `cmd:"" help:"Show deployment history on the server."`
+	Doctor  DoctorCommand    `cmd:"" help:"Check local and remote transfer requirements."`
+	Watch   WatchCommand     `cmd:"" help:"Watch for changes. Specify exactly one of --push and --pull."`
+	Config  ConfigCommand    `cmd:"" help:"Update SSync configuration files."`
 	Sync    TransferCommand  `cmd:"" help:"Deprecated alias for push. Use 'ssync push' instead."`
 }
 
 type ConfigOption struct {
-	Path string `short:"P" xor:"config" help:"Config file or directory (default: ./sync.toml). Also accepts 'path <file>' after init or sync."`
-	File string `short:"f" xor:"config" help:"Config path or unique TOML filename prefix."`
+	explicit bool
+	Path     string `short:"P" xor:"config" help:"Config path or unique TOML prefix (default: ./sync.toml). Also accepts 'path <file>' after init or sync."`
+	File     string `short:"f" xor:"config" help:"Config path or unique TOML filename prefix."`
 }
 
 type InitCommand struct {
@@ -62,6 +69,10 @@ func legacyArgs(args []string, flags ...*kong.Flag) []string {
 		}
 		if command == "" && !strings.HasPrefix(args[i], "-") {
 			command = args[i]
+			switch command {
+			case "ssh", "tunnel", "history", "doctor", "watch", "config":
+				return append(out, args[i:]...)
+			}
 			out = append(out, command)
 			continue
 		}
@@ -121,12 +132,12 @@ func splitOption(arg, command string, flags []*kong.Flag) (string, string, bool)
 }
 
 func (opt *ConfigOption) AfterApply() error {
-	var err error
+	opt.explicit = opt.File != "" || opt.Path != ""
 	if opt.File != "" {
-		opt.Path, err = config.ResolveFile(opt.File)
-	} else {
-		opt.Path, err = config.Path(opt.Path)
+		opt.Path = opt.File
 	}
+	var err error
+	opt.Path, err = config.ResolveFile(opt.Path)
 	return err
 }
 

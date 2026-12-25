@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -35,23 +34,13 @@ if [ -n "$2" ]; then
     "${SHELL:-/bin/sh}" -c "$2" 9<&-
 fi`
 
-func remotePath(name string) string {
-	if name == "~" || strings.HasPrefix(name, "~/") {
-		return `"$HOME"` + remote.Quote(name[1:])
-	}
-	if strings.HasPrefix(name, "-") {
-		name = "./" + name
-	}
-	return remote.Quote(name)
-}
-
 func receiveCommand(target config.Target, noOverwrite bool) string {
 	options := "-oq"
 	if noOverwrite {
 		options = "-nq"
 	}
 	return "sh -c " + remote.Quote(RECEIVE_SCRIPT) + " ssync " +
-		remotePath(target.Remote) + " " + remote.Quote(target.AfterPush) + " " + options
+		remote.Path(target.Remote) + " " + remote.Quote(target.AfterPush) + " " + options
 }
 
 func (local LocalDir) push(client *ssh.Client, input *bufio.Scanner, target config.Target, noOverwrite bool) error {
@@ -63,7 +52,7 @@ func (local LocalDir) push(client *ssh.Client, input *bufio.Scanner, target conf
 }
 
 func ensureDirectory(client *ssh.Client, name string, input *bufio.Scanner) error {
-	path := remotePath(name)
+	path := remote.Path(name)
 	err := runCommand(client, "test -d "+path)
 	if err == nil {
 		return nil

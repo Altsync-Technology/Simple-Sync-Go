@@ -22,7 +22,7 @@ func Execute(ctx context.Context, cfg config.SyncConfig, command string, noKeepa
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if noKeepalive || !disconnected(err) {
+		if noKeepalive || !Disconnected(err) {
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "SSH connection lost (%v). Reconnecting in 2 seconds...\n", err)
@@ -34,7 +34,7 @@ func Execute(ctx context.Context, cfg config.SyncConfig, command string, noKeepa
 	}
 }
 
-func disconnected(err error) bool {
+func Disconnected(err error) bool {
 	var network net.Error
 	var missing *ssh.ExitMissingError
 	return errors.As(err, &network) || errors.As(err, &missing) ||

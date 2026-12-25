@@ -10,6 +10,7 @@ require (
 	github.com/creachadair/tomledit v0.0.29
 	github.com/gofrs/flock v0.12.1
 	golang.org/x/crypto v0.55.0
+	golang.org/x/term v0.45.0
 )
 
 require (

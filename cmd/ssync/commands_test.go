@@ -137,6 +137,7 @@ func TestInitAndLoad(t *testing.T) {
 	want := config.SyncConfig{
 		Host: "example.org", Port: 2222, Username: "deploy", KeyPath: "./key",
 		Commands:       map[string]string{},
+		Tunnels:        map[string]string{},
 		KnownHostsPath: "known_hosts", Passphrase: "sample",
 		Targets: []config.Target{
 			{Local: `C:\build\dist`, Remote: "/srv/site", AfterPush: "echo 'a:b'"},
@@ -201,6 +202,7 @@ func TestInitDefaultsAndValidation(t *testing.T) {
 	}
 	want := config.SyncConfig{Port: 22, KeyPath: "~/.ssh/id_ed25519", KnownHostsPath: "~/.ssh/known_hosts"}
 	want.Commands = map[string]string{}
+	want.Tunnels = map[string]string{}
 	want.Host, want.Username = "127.0.0.1", "root"
 	want.Targets = []config.Target{{Local: "./", Remote: "/root/target"}}
 	if !reflect.DeepEqual(file.Value, want) {

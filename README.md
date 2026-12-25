@@ -40,6 +40,9 @@ known_hosts_path = "~/.ssh/known_hosts"
 [commands]
 logs = "cd ~/some && docker compose logs -f"
 
+[tunnels]
+mysql = "13306:127.0.0.1:3306"
+
 [[targets]]
 local = "./dist"
 remote = "/www/abc"
@@ -51,7 +54,7 @@ Prefer SSH key authentication. The config file stores both `password` and `passp
 
 ### Select a config file
 
-Use `-P` or `--path` with a file or directory. A directory selects the `sync.toml` inside it. Local relative paths are resolved from the current working directory. Use `-f` or `--file` before or after the command to specify a path or a unique TOML filename prefix.
+By default, Simple Sync uses `./sync.toml`. Both `-P` (`--path`) and `-f` (`--file`) accept a file, a directory or a unique TOML filename prefix before or after the command. A directory selects the `sync.toml` inside it. Local relative paths are resolved from the current working directory.
 
 If the directory contains both `pet.toml` and `pig.toml`, `-f p` lists both matches and exits. Use `-f pe` for `pet.toml` or `-f pi` for `pig.toml`. Use a complete filename to create a new config.
 
@@ -60,6 +63,25 @@ ssync init -f pet.toml
 ssync push -f pe --dry-run
 ssync -f ./sync.toml exec logs
 ```
+
+### Edit a config file
+
+```powershell
+ssync config set host new.example.org
+ssync config set port 2222 -P pe
+ssync config set --help
+```
+
+The first command updates `sync.toml`. The second updates `pet.toml` if `pe` uniquely identifies it. Both `config --help` and `config set --help` list the fields and types in `SyncConfig`. Use `set` for strings and integers. Edit `[commands]`, `[tunnels]` and `[[targets]]` directly in TOML.
+
+To migrate a server, preview the matching files, then repeat the command without `--dry-run`.
+
+```powershell
+ssync config set host new.example.org --from old.example.org --dry-run
+ssync config set host new.example.org --from old.example.org
+```
+
+With `--from` and no path, the command scans `*.toml` in the current directory. It updates files with an exact host match and at least one of the `targets`, `commands` or `tunnels` settings. Adding `-P` or `-f` limits the update to one file.
 
 ### Transfer directories
 
@@ -78,6 +100,42 @@ Uploads stream a ZIP archive over SSH and use separate temporary files on the se
 
 Transfers skip the active local config file, private key, and known hosts file. Use regular files and directories. Archive links and special files are unsupported. Concurrent readers share a directory lock. Writers hold an exclusive lock through the corresponding hook.
 
+### Watch for changes
+
+```powershell
+ssync watch --push
+ssync watch --pull --target dist
+```
+
+Choose exactly one direction. `--push` watches local files and `--pull` watches remote files. The first scan records the current state. Run `push` or `pull` first if you need an initial copy.
+
+Simple Sync polls once a second and uses file names, modification times, sizes and permissions to detect changes. It waits 350 ms after detecting local changes to group saves. It transfers new and changed files, runs the corresponding hook and leaves deleted files in place on the destination. Remote monitoring requires GNU `find` and GNU `tar`. Press Ctrl+C to stop.
+
+### Open a shell or forward a port
+
+```powershell
+ssync ssh
+ssync ssh --target dist
+ssync tunnel 3306
+ssync tunnel 13306:3306
+ssync tunnel mysql
+```
+
+`ssh` starts in the first target's remote directory when available and otherwise opens in the remote home directory. Use `--target` to require a specific target directory.
+
+`tunnel` listens on `127.0.0.1` on your computer. A single port forwards to the same port on the server. Use `local:remote` for different ports or `local:host:remote` for a host reachable from the server. The `mysql` alias above forwards local port 13306 to port 3306 on the server. Press Ctrl+C to close the tunnel.
+
+### Inspect deployments and check the environment
+
+```powershell
+ssync history -n 5
+ssync doctor
+```
+
+`history` shows the latest 20 deployment records for the remote SSH account by default. After each target upload, including `watch --push` and legacy `sync`, Simple Sync appends the UTC time, project directory name, Git branch and commit when available, local user and machine name, destination and result to `~/.ssync/history.tsv` on the server. A logging failure prints a warning and leaves the transfer result unchanged.
+
+`doctor` checks the config, local paths, SSH host key and authentication, remote tools and directory permissions. It reports remote disk usage and whether Docker Compose is available. Docker Compose is optional.
+
 ### Run remote commands
 
 ```powershell
@@ -94,7 +152,7 @@ Reconnecting can repeat log lines or other effects of the command. Use `--no-kee
 
 ### Compatibility
 
-The original C# commands use uppercase `-P` or the bare name `path` to select a config file. Lowercase `-p` sets the SSH port for `init`. The newer `-f` option also supports filename prefixes.
+The original C# commands use uppercase `-P` or the bare name `path` to select a config file. Lowercase `-p` sets the SSH port for `init`.
 
 ```powershell
 ssync init -P pet.toml -h example.org -p 2222

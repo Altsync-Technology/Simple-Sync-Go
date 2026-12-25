@@ -20,6 +20,7 @@ type SyncConfig struct {
 	Passphrase     string            `toml:"passphrase" aliases:"ph" help:"Private key passphrase (-ph)."`
 	KnownHostsPath string            `toml:"known_hosts_path" name:"knownhosts" aliases:"kh" default:"~/.ssh/known_hosts" help:"OpenSSH known_hosts file (-kh)."`
 	Commands       map[string]string `toml:"commands" kong:"-"`
+	Tunnels        map[string]string `toml:"tunnels" kong:"-"`
 	Targets        []Target          `toml:"targets" short:"t" sep:"none" default:"./:/root/target" placeholder:"TARGET" help:"LocalDir:RemoteDir[:AfterPush]. Repeat for multiple targets."`
 }
 

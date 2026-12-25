@@ -17,6 +17,7 @@ import (
 type LocalDir struct {
 	root     string
 	excluded []string
+	changed  map[string]bool
 }
 
 func (source LocalDir) writeZIP(output io.Writer) error {
@@ -39,6 +40,9 @@ func (source LocalDir) writeZIP(output io.Writer) error {
 	err = filepath.WalkDir(source.root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || path == source.root || source.isExcluded(path) {
 			return err
+		}
+		if source.changed != nil && !source.changed[path] {
+			return nil
 		}
 		hasEntries = true
 		return source.addEntry(archive, path, entry)

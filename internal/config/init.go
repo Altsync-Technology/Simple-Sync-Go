@@ -25,6 +25,7 @@ func (cfg SyncConfig) Init(path string) (err error) {
 	defer func() { err = errors.Join(err, lock.Close()) }()
 
 	cfg.Commands = map[string]string{}
+	cfg.Tunnels = map[string]string{}
 	builder := File(path)
 	current, err := builder.Open()
 	if errors.Is(err, os.ErrNotExist) {
@@ -69,11 +70,13 @@ func (cfg SyncConfig) fillMissing(path string) error {
 		return err
 	}
 	changed := fillSection(doc.Global, defaults.Global)
-	if doc.First("commands") == nil {
-		doc.Sections = append(doc.Sections, &tomledit.Section{
-			Heading: &parser.Heading{Name: parser.Key{"commands"}},
-		})
-		changed = true
+	for _, name := range []string{"commands", "tunnels"} {
+		if doc.First(name) == nil {
+			doc.Sections = append(doc.Sections, &tomledit.Section{
+				Heading: &parser.Heading{Name: parser.Key{name}},
+			})
+			changed = true
+		}
 	}
 	templates := defaults.Find("targets")
 	targets := doc.Find("targets")
@@ -120,7 +123,15 @@ func (cfg SyncConfig) fillMissing(path string) error {
 		fmt.Println("Config file is already complete", path)
 		return nil
 	}
-	buf.Reset()
+	if err := writeDocument(path, info.Mode().Perm(), doc); err != nil {
+		return err
+	}
+	fmt.Println("Added missing settings to", path)
+	return nil
+}
+
+func writeDocument(path string, mode os.FileMode, doc *tomledit.Document) error {
+	var buf bytes.Buffer
 	if err := tomledit.Format(&buf, doc); err != nil {
 		return err
 	}
@@ -128,11 +139,7 @@ func (cfg SyncConfig) fillMissing(path string) error {
 	if err := toml.Unmarshal(buf.Bytes(), &check); err != nil {
 		return err
 	}
-	if err := atomicfile.WriteData(path, buf.Bytes(), info.Mode().Perm()); err != nil {
-		return err
-	}
-	fmt.Println("Added missing settings to", path)
-	return nil
+	return atomicfile.WriteData(path, buf.Bytes(), mode)
 }
 
 func fillSection(section, defaults *tomledit.Section) bool {

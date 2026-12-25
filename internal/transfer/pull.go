@@ -20,7 +20,7 @@ import (
 )
 
 func sendCommand(target config.Target) string {
-	return "CDPATH='' cd " + remotePath(target.Remote) + " && flock -s . tar -cf - ."
+	return "CDPATH='' cd " + remote.Path(target.Remote) + " && flock -s . tar -cf - ."
 }
 
 func (dir LocalDir) pull(client *ssh.Client, target config.Target, noOverwrite bool) (err error) {
@@ -35,7 +35,16 @@ func (dir LocalDir) pull(client *ssh.Client, target config.Target, noOverwrite b
 	if err != nil {
 		return err
 	}
-	if err := session.Start(sendCommand(target)); err != nil {
+	command := sendCommand(target)
+	if dir.changed != nil {
+		var names strings.Builder
+		for name := range dir.changed {
+			names.WriteString("./" + name + "\x00")
+		}
+		session.Stdin = strings.NewReader(names.String())
+		command = "CDPATH='' cd " + remote.Path(target.Remote) + " && flock -s . tar -cf - --no-recursion --null -T -"
+	}
+	if err := session.Start(command); err != nil {
 		return err
 	}
 	if err := dir.receive(output, session.Wait, noOverwrite); err != nil {

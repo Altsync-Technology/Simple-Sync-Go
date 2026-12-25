@@ -8,6 +8,16 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+func Path(name string) string {
+	if name == "~" || strings.HasPrefix(name, "~/") {
+		return `"$HOME"` + Quote(name[1:])
+	}
+	if strings.HasPrefix(name, "-") {
+		name = "./" + name
+	}
+	return Quote(name)
+}
+
 func Quote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
