@@ -19,15 +19,16 @@ import (
 
 type CLI struct {
 	ConfigOption
-	Init InitCommand     `cmd:"" help:"Create a config file or fill in missing settings."`
-	Push TransferCommand `cmd:"" help:"Upload local directories to the server."`
-	Pull TransferCommand `cmd:"" help:"Download remote directories to this computer."`
-	Exec ExecCommand     `cmd:"" help:"Run a remote command or a [commands] alias and stream its output."`
-	Sync TransferCommand `cmd:"" help:"Deprecated alias for push. Use 'ssync push' instead."`
+	Version kong.VersionFlag `help:"Show version information."`
+	Init    InitCommand      `cmd:"" help:"Create a config file or fill in missing settings."`
+	Push    TransferCommand  `cmd:"" help:"Upload local directories to the server."`
+	Pull    TransferCommand  `cmd:"" help:"Download remote directories to this computer."`
+	Exec    ExecCommand      `cmd:"" help:"Run a remote command or a [commands] alias and stream its output."`
+	Sync    TransferCommand  `cmd:"" help:"Deprecated alias for push. Use 'ssync push' instead."`
 }
 
 type ConfigOption struct {
-	Path string `short:"P" xor:"config" help:"Config file or directory (default: ./sync.toml)."`
+	Path string `short:"P" xor:"config" help:"Config file or directory (default: ./sync.toml). Also accepts 'path <file>' after init or sync."`
 	File string `short:"f" xor:"config" help:"Config path or unique TOML filename prefix."`
 }
 
@@ -44,7 +45,7 @@ type ExecCommand struct {
 	Args        []string `arg:"" passthrough:"" name:"command" help:"Alias or remote shell command, followed by optional arguments."`
 }
 
-func legacyArgs(args []string) []string {
+func legacyArgs(args []string, flags ...*kong.Flag) []string {
 	if len(args) == 0 || args[0] == "-h" {
 		return []string{"--help"}
 	}
@@ -56,6 +57,9 @@ func legacyArgs(args []string) []string {
 	var out []string
 	command := ""
 	for i := 0; i < len(args); i++ {
+		if args[i] == "/?" || args[i] == "/h" {
+			return append(out, "--help")
+		}
 		if command == "" && !strings.HasPrefix(args[i], "-") {
 			command = args[i]
 			out = append(out, command)
@@ -70,7 +74,7 @@ func legacyArgs(args []string) []string {
 			}
 			return append(out, rest...)
 		}
-		key, value, inline := strings.Cut(args[i], "=")
+		key, value, inline := splitOption(args[i], command, flags)
 		name := strings.TrimLeft(key, "-")
 		if name == "help" || name == "h" && command != "init" {
 			return append(out, "--help")
@@ -93,6 +97,27 @@ func legacyArgs(args []string) []string {
 		}
 	}
 	return out
+}
+
+func splitOption(arg, command string, flags []*kong.Flag) (string, string, bool) {
+	end := strings.IndexAny(arg, "=:")
+	if end < 0 {
+		end = len(arg)
+	}
+	key := arg[:end]
+	// Keep registered aliases such as -pd intact when splitting -Pfile or -p2222.
+	if len(key) > 2 && key[0] == '-' && key[1] != '-' && (command == "init" || key[1] == 'P') {
+		known := slices.ContainsFunc(flags, func(flag *kong.Flag) bool {
+			return flag.Name == key[1:] || slices.Contains(flag.Aliases, key[1:])
+		})
+		if !known {
+			return arg[:2], arg[2:], true
+		}
+	}
+	if end < len(arg) {
+		return key, arg[end+1:], true
+	}
+	return key, "", false
 }
 
 func (opt *ConfigOption) AfterApply() error {

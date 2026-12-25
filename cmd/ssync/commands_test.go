@@ -49,7 +49,60 @@ func TestConfigPrefixes(t *testing.T) {
 	}
 }
 
+func TestCSharpConfigOptions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{
+		{"-P", "pet.toml"}, {"path", "pet.toml"},
+		{"-P:pet.toml"}, {"path:pet.toml"}, {"-Ppet.toml"},
+		{"-P=pet.toml"}, {"path=pet.toml"},
+	} {
+		if err := run(append([]string{"sync", "--dry-run"}, args...)); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "pet.toml") {
+			t.Errorf("sync %q selected the wrong file: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"-P", "short.toml", "-p", "0822", "-h", "example.org"},
+		{"path", "bare.toml", "port", "0822", "host", "example.org"},
+		{"-P:colon.toml", "-p:0822", "-h:example.org"},
+		{"path:named.toml", "port:0822", "host:example.org"},
+		{"-Pjoined.toml", "-p0822", "-hexample.org"},
+	} {
+		if err := run(append([]string{"init"}, args...)); err != nil {
+			t.Fatalf("init %q: %v", args, err)
+		}
+	}
+	for _, name := range []string{"short", "bare", "colon", "named", "joined"} {
+		file, err := config.File(name + ".toml").Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.Value.Port != 822 || file.Value.Host != "example.org" {
+			t.Errorf("%s: host = %q, port = %d", name, file.Value.Host, file.Value.Port)
+		}
+	}
+}
+
+func TestCSharpInlineValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "custom.toml")
+	if err := run([]string{"init", "-P:" + path, "-p:0022", "-pd:value:a=b", "-kh:known",
+		"-t:./x:/app:echo a=b", "-t./y:/opt:echo x:y"}); err != nil {
+		t.Fatal(err)
+	}
+	file, err := config.File(path).Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := file.Value
+	if cfg.Port != 22 || cfg.Password != "value:a=b" || cfg.KnownHostsPath != "known" ||
+		len(cfg.Targets) != 2 || cfg.Targets[0].AfterPush != "echo a=b" || cfg.Targets[1].AfterPush != "echo x:y" {
+		t.Fatal("inline option values changed")
+	}
+}
+
 func TestExecCommands(t *testing.T) {
+	if args := legacyArgs([]string{"exec", "echo", "-P:foo=bar", "-p0822"}); !reflect.DeepEqual(args, []string{"exec", "echo", "-P:foo=bar", "-p0822"}) {
+		t.Fatalf("unexpected changes to remote arguments: %q", args)
+	}
 	cfg := config.SyncConfig{Commands: map[string]string{"logs": "cd ~/some && docker compose logs -f"}}
 	cmd := ExecCommand{Args: []string{"logs", "--tail", "10", "site's worker"}}
 	got, err := cmd.resolve(cfg)

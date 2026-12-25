@@ -94,6 +94,16 @@ Reconnecting can repeat log lines or other effects of the command. Use `--no-kee
 
 ### Compatibility
 
+The original C# commands use uppercase `-P` or the bare name `path` to select a config file. Lowercase `-p` sets the SSH port for `init`. The newer `-f` option also supports filename prefixes.
+
+```powershell
+ssync init -P pet.toml -h example.org -p 2222
+ssync sync -P pet.toml
+ssync sync path pet.toml
+```
+
+The original `init` options also accept `host` (`-h`), `port` (`-p`), `username` (`-u`), `password` (`-pd`), `keypath` (`-k`), `knownhosts` (`-kh`), and `targets` (`-t`). Use `-?` or `--help` for help with `init`.
+
 `ssync sync` is deprecated and still runs `ssync push`. Existing `from` and `to` settings map to `local` and `remote`. The deprecated `after_sync` command runs only after uploads. Use `after_push` instead. New keys take precedence, including an empty `after_push`. Running `ssync init` adds missing new keys using the corresponding legacy values.
 
 Run `ssync --help` to list commands or `ssync <command> --help` to see command options.
