@@ -81,7 +81,7 @@ ssync config set host new.example.org --from old.example.org --dry-run
 ssync config set host new.example.org --from old.example.org
 ```
 
-With `--from` and no path, the command scans `*.toml` in the current directory. It updates files with an exact host match and at least one of the `targets`, `commands` or `tunnels` settings. Adding `-P` or `-f` limits the update to one file.
+With `--from` and no path, the command checks TOML files in the current directory before writing. It looks for an exact `host` match and a `username`, `known_hosts_path` or remote target (including legacy `to`). A `[commands]` table alone does not identify an SSH profile. Review the preview when other tools use the same field names. Read and parse errors stop the scan before any updates. Each file is replaced atomically. Adding `-P` or `-f` limits the update to one file.
 
 ### Transfer directories
 
@@ -98,7 +98,7 @@ By default, both commands process all targets in order, replace matching files, 
 
 Uploads stream a ZIP archive over SSH and use separate temporary files on the server. Simple Sync asks before creating a missing remote directory. Downloads stream a tar archive into a temporary directory under the local destination. Existing files are updated only after the remote archive command succeeds. A failure during the final merge or a hook can leave changes in place.
 
-Transfers skip the active local config file, private key, and known hosts file. Use regular files and directories. Archive links and special files are unsupported. Concurrent readers share a directory lock. Writers hold an exclusive lock through the corresponding hook.
+Transfers skip the active config, its private key and known hosts file, and other TOML profiles identified by the fields above. Keep credentials outside transfer directories. Use regular files and directories. Archive links and special files are unsupported. Concurrent readers share a directory lock. Writers hold an exclusive lock through the corresponding hook.
 
 ### Watch for changes
 
@@ -109,7 +109,9 @@ ssync watch --pull --target dist
 
 Choose exactly one direction. `--push` watches local files and `--pull` watches remote files. The first scan records the current state. Run `push` or `pull` first if you need an initial copy.
 
-Simple Sync polls once a second and uses file names, modification times, sizes and permissions to detect changes. It waits 350 ms after detecting local changes to group saves. It transfers new and changed files, runs the corresponding hook and leaves deleted files in place on the destination. Remote monitoring requires GNU `find` and GNU `tar`. Press Ctrl+C to stop.
+Local monitoring uses filesystem notifications, groups saves after 350 ms of inactivity and rescans every 30 seconds to catch missed events. Remote monitoring checks a digest of the file listing once a second and retrieves the listing only when it changes. The server needs GNU `find`, GNU `tar` and `sha256sum`.
+
+Simple Sync uses file names, modification times, sizes and permissions to detect changes. It transfers new and changed files, runs the corresponding hook and leaves deleted files in place on the destination. It waits for temporarily missing source directories and retries lost SSH connections at two-second intervals. Press Ctrl+C to stop.
 
 ### Open a shell or forward a port
 
@@ -140,11 +142,15 @@ ssync doctor
 
 ```powershell
 ssync exec logs
+ssync exec logs -P production.toml
+ssync exec docker compose logs -- -f worker
 ssync exec "cd ~/some && docker compose logs -f"
 ssync exec --no-keepalive "cd ~/some && docker compose restart"
 ```
 
 `exec` looks up the command in `[commands]`. If there is no matching alias, it runs the supplied command in the remote shell. Quote shell expressions so your local shell leaves them intact. Standard output and standard error stream directly to the console.
+
+Place `--` before remote arguments that resemble Simple Sync options. For example, `ssync exec logs -P production.toml` selects a config, while `ssync exec logs -- -P production.toml` passes both arguments to the remote command. A trailing `-f` with no value still works with `docker compose logs -f`.
 
 By default, `exec` sends an SSH keepalive every 10 seconds. If the connection drops or a keepalive goes unanswered for 10 seconds, it retries at fixed 2-second intervals and starts the command again. Press Ctrl+C to stop. A completed command, a remote exit code, an authentication failure, or a host key mismatch stops the session.
 

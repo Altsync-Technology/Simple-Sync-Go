@@ -12,19 +12,19 @@ const CONFIG_NAME = "sync.toml"
 
 type SyncConfig struct {
 	Host     string `toml:"host" short:"h" default:"127.0.0.1" help:"Hostname or IP address."`
-	Port     int    `toml:"port" short:"p" default:"22" help:"SSH port."`
+	Port     int    `toml:"port" short:"p" default:"${sshPort}" help:"SSH port."`
 	Username string `toml:"username" short:"u" default:"root" help:"SSH username."`
 	// Prefer SSH keys. The config file stores passwords in plain text.
 	Password       string            `toml:"password" aliases:"pd" help:"SSH password (-pd). Avoid plaintext passwords. Prefer SSH keys."`
-	KeyPath        string            `toml:"key_path" name:"keypath" short:"k" default:"~/.ssh/id_ed25519" help:"Private key file."`
+	KeyPath        string            `toml:"key_path" name:"keypath" short:"k" default:"${keyPath}" help:"Private key file."`
 	Passphrase     string            `toml:"passphrase" aliases:"ph" help:"Private key passphrase (-ph)."`
-	KnownHostsPath string            `toml:"known_hosts_path" name:"knownhosts" aliases:"kh" default:"~/.ssh/known_hosts" help:"OpenSSH known_hosts file (-kh)."`
+	KnownHostsPath string            `toml:"known_hosts_path" name:"knownhosts" aliases:"kh" default:"${knownHosts}" help:"OpenSSH known_hosts file (-kh)."`
 	Commands       map[string]string `toml:"commands" kong:"-"`
 	Tunnels        map[string]string `toml:"tunnels" kong:"-"`
 	Targets        []Target          `toml:"targets" short:"t" sep:"none" default:"./:/root/target" placeholder:"TARGET" help:"LocalDir:RemoteDir[:AfterPush]. Repeat for multiple targets."`
 }
 
-func defaultConfig() SyncConfig {
+func Default() SyncConfig {
 	return SyncConfig{
 		Port:           22,
 		KeyPath:        "~/.ssh/id_ed25519",
@@ -35,7 +35,7 @@ func defaultConfig() SyncConfig {
 func File(path string) *tomlconfig.Builder[SyncConfig] {
 	// Windows USERNAME must not override the remote SSH user.
 	return tomlconfig.New[SyncConfig]().SetFileName(path).
-		SetDefaults(defaultConfig).WithoutEnvironment()
+		SetDefaults(Default).WithoutEnvironment()
 }
 
 func (config SyncConfig) ValidateSSH() error {
@@ -45,7 +45,7 @@ func (config SyncConfig) ValidateSSH() error {
 	if config.Port < 1 || config.Port > 65535 {
 		return errors.New("port must be between 1 and 65535")
 	}
-	if config.KnownHostsPath == "" || (config.Password == "" && config.KeyPath == "") {
+	if strings.TrimSpace(config.KnownHostsPath) == "" || (config.Password == "" && config.KeyPath == "") {
 		return errors.New("set known_hosts_path and provide a password or private key")
 	}
 	return nil

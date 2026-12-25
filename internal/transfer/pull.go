@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -23,13 +24,13 @@ func sendCommand(target config.Target) string {
 	return "CDPATH='' cd " + remote.Path(target.Remote) + " && flock -s . tar -cf - ."
 }
 
-func (dir LocalDir) pull(client *ssh.Client, target config.Target, noOverwrite bool) (err error) {
+func (dir LocalDir) pull(ctx context.Context, client *ssh.Client, target config.Target, noOverwrite bool) error {
 	fmt.Printf("Downloading %s to %s...\n", target.Remote, dir.root)
 	session, err := client.NewSession()
 	if err != nil {
 		return err
 	}
-	defer remote.CloseSession(session, &err)
+	defer remote.Close(session)
 	session.Stderr = os.Stderr
 	output, err := session.StdoutPipe()
 	if err != nil {
@@ -38,6 +39,7 @@ func (dir LocalDir) pull(client *ssh.Client, target config.Target, noOverwrite b
 	command := sendCommand(target)
 	if dir.changed != nil {
 		var names strings.Builder
+		// Select - pass literal names to tar, including names with spaces.
 		for name := range dir.changed {
 			names.WriteString("./" + name + "\x00")
 		}
@@ -56,9 +58,9 @@ func (dir LocalDir) pull(client *ssh.Client, target config.Target, noOverwrite b
 	fmt.Println("Running after_pull...")
 	var hook *exec.Cmd
 	if runtime.GOOS == "windows" {
-		hook = exec.Command("cmd.exe", "/D", "/C", target.AfterPull)
+		hook = exec.CommandContext(ctx, "cmd.exe", "/D", "/C", target.AfterPull)
 	} else {
-		hook = exec.Command("/bin/sh", "-c", target.AfterPull)
+		hook = exec.CommandContext(ctx, "/bin/sh", "-c", target.AfterPull)
 	}
 	hook.Dir, hook.Stdout, hook.Stderr = dir.root, os.Stdout, os.Stderr
 	return hook.Run()
@@ -114,16 +116,25 @@ func (dir LocalDir) receive(input io.Reader, wait func() error, noOverwrite bool
 			return fmt.Errorf("%q is not a regular file", path)
 		}
 		from := filepath.Join(tmp, path)
-		if noOverwrite {
-			if info != nil {
-				return nil
-			}
-			if err := root.Link(from, path); !errors.Is(err, os.ErrExist) {
-				return err
-			}
+		if noOverwrite && info != nil {
 			return nil
 		}
-		return root.Rename(from, path)
+		isConfig, err := config.IsSyncFile(filepath.Join(dir.root, path))
+		if err != nil || isConfig {
+			return err
+		}
+		isConfig, err = config.IsSyncFile(filepath.Join(dir.root, from))
+		if err != nil || isConfig {
+			return err
+		}
+		if !noOverwrite {
+			return root.Rename(from, path)
+		}
+		err = root.Link(from, path)
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		return err
 	})
 }
 

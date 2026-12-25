@@ -2,10 +2,11 @@ package remote
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"net"
+	"os"
 	"strings"
-
-	"golang.org/x/crypto/ssh"
 )
 
 func Path(name string) string {
@@ -22,9 +23,11 @@ func Quote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
-func CloseSession(session *ssh.Session, err *error) {
-	// The peer normally closes the channel before Wait returns.
-	if closeErr := session.Close(); !errors.Is(closeErr, io.EOF) {
-		*err = errors.Join(*err, closeErr)
+// A cleanup error must not make a completed remote command run again.
+func Close(conn io.Closer) {
+	err := conn.Close()
+	if err == nil || errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+		return
 	}
+	fmt.Fprintln(os.Stderr, "Closing SSH connection or channel:", err)
 }

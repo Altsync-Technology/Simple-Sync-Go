@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+
+	"github.com/Altsync-Technology/Simple-Sync-Go/internal/config"
 )
 
 type LocalDir struct {
@@ -37,16 +41,18 @@ func (source LocalDir) writeZIP(output io.Writer) error {
 		return compressor, nil
 	})
 	hasEntries := false
-	err = filepath.WalkDir(source.root, func(path string, entry fs.DirEntry, err error) error {
+	addFn := func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || path == source.root || source.isExcluded(path) {
 			return err
 		}
-		if source.changed != nil && !source.changed[path] {
-			return nil
+		isConfig, err := config.IsSyncFile(path)
+		if err != nil || isConfig {
+			return err
 		}
 		hasEntries = true
 		return source.addEntry(archive, path, entry)
-	})
+	}
+	err = source.walk(addFn)
 	// Never emit the central directory for a failed upload.
 	if err != nil {
 		return fmt.Errorf("pack %s: %w", source.root, err)
@@ -63,8 +69,35 @@ func (source LocalDir) writeZIP(output io.Writer) error {
 	return buffer.Flush()
 }
 
+func (source LocalDir) walk(visitFn fs.WalkDirFunc) error {
+	if source.changed == nil {
+		return filepath.WalkDir(source.root, visitFn)
+	}
+	// Select - open only the changed entries, in archive order.
+	for _, path := range slices.Sorted(maps.Keys(source.changed)) {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrSourceChanged
+		}
+		if err != nil {
+			return err
+		}
+		err = visitFn(path, fs.FileInfoToDirEntry(info), nil)
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrSourceChanged
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (source LocalDir) isExcluded(path string) bool {
 	// Where - keep the active config and SSH credentials out of the upload.
+	if strings.HasPrefix(filepath.Base(path), ".tomlconfig-") || strings.HasSuffix(path, ".aftmp") {
+		return true
+	}
 	for _, excluded := range source.excluded {
 		if path == excluded || (runtime.GOOS == "windows" && strings.EqualFold(path, excluded)) {
 			return true
@@ -73,7 +106,7 @@ func (source LocalDir) isExcluded(path string) bool {
 	return false
 }
 
-func (source LocalDir) addEntry(archive *zip.Writer, path string, entry fs.DirEntry) error {
+func (source LocalDir) addEntry(archive *zip.Writer, path string, entry fs.DirEntry) (err error) {
 	info, err := entry.Info()
 	if err != nil {
 		return err
@@ -107,11 +140,25 @@ func (source LocalDir) addEntry(archive *zip.Writer, path string, entry fs.DirEn
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, file.Close()) }()
 	written, err := io.Copy(writer, file)
-	if err == nil && written != info.Size() {
-		err = fmt.Errorf("file size changed during upload: %s", path)
+	if err != nil {
+		return err
 	}
-	return errors.Join(err, file.Close())
+	if written != info.Size() {
+		return fmt.Errorf("%s: %w", path, ErrSourceChanged)
+	}
+	if source.changed == nil {
+		return nil
+	}
+	after, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !after.ModTime().Equal(info.ModTime()) {
+		return fmt.Errorf("%s: %w", path, ErrSourceChanged)
+	}
+	return nil
 }
 
 func compressionMethod(path string) uint16 {

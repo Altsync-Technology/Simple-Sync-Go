@@ -15,7 +15,7 @@ func Shell(client *ssh.Client, dir string, required bool) (err error) {
 	if err != nil {
 		return err
 	}
-	defer CloseSession(session, &err)
+	defer Close(session)
 	session.Stdin, session.Stdout, session.Stderr = os.Stdin, os.Stdout, os.Stderr
 	input, output := int(os.Stdin.Fd()), int(os.Stdout.Fd())
 	if term.IsTerminal(input) && term.IsTerminal(output) {
@@ -57,12 +57,13 @@ func resize(session *ssh.Session, fd, width, height int, done <-chan struct{}) {
 			return
 		case <-ticker.C:
 			w, h, err := term.GetSize(fd)
-			if err == nil && (w != width || h != height) {
-				if err := session.WindowChange(h, w); err != nil {
-					return
-				}
-				width, height = w, h
+			if err != nil || (w == width && h == height) {
+				continue
 			}
+			if err := session.WindowChange(h, w); err != nil {
+				return
+			}
+			width, height = w, h
 		}
 	}
 }

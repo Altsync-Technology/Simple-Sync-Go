@@ -2,7 +2,9 @@ package transfer
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,107 +14,100 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/Altsync-Technology/Simple-Sync-Go/internal/config"
-	"github.com/Altsync-Technology/Simple-Sync-Go/internal/local"
 	"github.com/Altsync-Technology/Simple-Sync-Go/internal/remote"
 )
 
-type watchedTarget struct {
-	target   config.Target
-	dir      LocalDir
-	previous map[string]string
-}
+var ErrSourceChanged = errors.New("source changed during transfer")
 
 func (options Options) Watch(ctx context.Context, cfg config.SyncConfig, filename string, pull bool) error {
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	targets, err := cfg.SelectTargets(options.Target)
+	watched, err := options.prepare(filename, cfg)
 	if err != nil {
 		return err
 	}
-	excluded, err := exclusions(filename, cfg)
-	if err != nil {
-		return err
-	}
-	var watched []watchedTarget
-	// Select - retain each baseline across SSH reconnects.
-	for _, target := range targets {
-		root, err := local.Path(target.Local)
+	return remote.Run(ctx, cfg, false, func(ctx context.Context, client *ssh.Client) error {
+		return watchConnected(ctx, client, watched, pull)
+	})
+}
+
+func watchConnected(ctx context.Context, client *ssh.Client, watched []preparedTarget, pull bool) (err error) {
+	var watcher *fsnotify.Watcher
+	var events <-chan fsnotify.Event
+	var failures <-chan error
+	interval := time.Second
+	if !pull {
+		watcher, err = fsnotify.NewBufferedWatcher(1024)
 		if err != nil {
 			return err
 		}
-		watched = append(watched, watchedTarget{target: target, dir: LocalDir{root: root, excluded: excluded}})
+		defer func() { err = errors.Join(err, watcher.Close()) }()
+		events, failures = watcher.Events, watcher.Errors
+		interval = 30 * time.Second
 	}
 	input := bufio.NewScanner(os.Stdin)
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
-		client, err := remote.Connect(ctx, cfg, input)
-		if err == nil {
-			err = watchConnected(ctx, client, input, watched, pull)
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !remote.Disconnected(err) {
-			return err
-		}
-		fmt.Fprintln(os.Stderr, "Watch disconnected. Reconnecting in 2 seconds...")
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(2 * time.Second):
+		case _, ok := <-events:
+			if !ok {
+				return errors.New("file watcher stopped")
+			}
+			timer.Reset(350 * time.Millisecond)
+			continue
+		case err, ok := <-failures:
+			if !ok {
+				return errors.New("file watcher stopped")
+			}
+			if !errors.Is(err, fsnotify.ErrEventOverflow) {
+				return err
+			}
+		case <-timer.C:
 		}
-	}
-}
-
-func watchConnected(ctx context.Context, client *ssh.Client, input *bufio.Scanner, watched []watchedTarget, pull bool) error {
-	defer client.Close()
-	stop := context.AfterFunc(ctx, func() { client.Close() })
-	defer stop()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for {
+		delay := interval
+		var revision remote.Revision
 		for i := range watched {
-			if err := watched[i].check(client, input, pull); err != nil {
-				return fmt.Errorf("watch %s: %w", watched[i].target.Local, err)
+			w := &watched[i]
+			err := w.check(ctx, client, input, watcher, &revision)
+			if errors.Is(err, ErrSourceChanged) {
+				delay = time.Second
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("watch %s: %w", w.target.Local, err)
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
+		timer.Reset(delay)
 	}
 }
 
-func (w *watchedTarget) check(client *ssh.Client, input *bufio.Scanner, pull bool) error {
+func (w *preparedTarget) check(ctx context.Context, client *ssh.Client, input *bufio.Scanner, watcher *fsnotify.Watcher, revision *remote.Revision) error {
 	command, source := "push", w.dir.root
-	scan := w.dir.snapshot
-	if pull {
+	var current map[string]string
+	var digest string
+	var err error
+	if watcher == nil {
 		command, source = "pull", w.target.Remote
-		scan = func() (map[string]string, error) { return w.remoteSnapshot(client) }
+		current, digest, err = w.remoteSnapshot(client)
+	} else {
+		current, err = w.dir.snapshot(watcher)
 	}
-	current, err := scan()
-	if err != nil {
+	if err != nil || current == nil {
 		return err
 	}
 	if w.previous == nil {
-		w.previous = current
 		fmt.Printf("Watching %s for %s. Press Ctrl+C to stop.\n", source, command)
+		w.previous, w.digest = current, digest
 		return nil
 	}
 	if maps.Equal(current, w.previous) {
+		w.digest = digest
 		return nil
-	}
-	if !pull {
-		// Coalesce editor saves before packaging the batch.
-		time.Sleep(350 * time.Millisecond)
-		current, err = scan()
-		if err != nil {
-			return err
-		}
 	}
 	dir := w.dir
 	dir.changed = make(map[string]bool)
@@ -122,22 +117,39 @@ func (w *watchedTarget) check(client *ssh.Client, input *bufio.Scanner, pull boo
 			dir.changed[name] = true
 		}
 	}
-	if len(dir.changed) > 0 {
-		if err := dir.transfer(client, input, w.target, command, false); err != nil {
-			return err
+	if len(dir.changed) == 0 {
+		w.previous, w.digest = current, digest
+		return nil
+	}
+	if command == "push" && revision.Commit == "" {
+		*revision = remote.CurrentRevision()
+	}
+	err = dir.transfer(ctx, client, input, w.target, command, false, *revision)
+	var exit *ssh.ExitError
+	if command == "pull" && errors.As(err, &exit) {
+		// Retry a failed tar only when the source changed during the transfer.
+		_, latest, scanErr := w.remoteSnapshot(client)
+		if errors.Is(scanErr, ErrSourceChanged) || scanErr == nil && latest != digest {
+			return ErrSourceChanged
 		}
 	}
-	w.previous = current
+	if err != nil {
+		return err
+	}
+	w.previous, w.digest = current, digest
 	return nil
 }
 
-func (dir LocalDir) snapshot() (map[string]string, error) {
+func (dir LocalDir) snapshot(watcher *fsnotify.Watcher) (map[string]string, error) {
 	files := make(map[string]string)
 	err := filepath.WalkDir(dir.root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || dir.isExcluded(path) {
 			return err
 		}
 		if entry.IsDir() {
+			if err := watcher.Add(path); err != nil {
+				return err
+			}
 			if path != dir.root {
 				files[path] = "d"
 			}
@@ -146,6 +158,10 @@ func (dir LocalDir) snapshot() (map[string]string, error) {
 		if path == dir.root || !entry.Type().IsRegular() {
 			return fmt.Errorf("unsupported watch path %s", path)
 		}
+		isConfig, err := config.IsSyncFile(path)
+		if err != nil || isConfig {
+			return err
+		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -153,33 +169,62 @@ func (dir LocalDir) snapshot() (map[string]string, error) {
 		files[path] = fmt.Sprintf("%d:%d:%d", info.ModTime().UnixNano(), info.Size(), info.Mode())
 		return nil
 	})
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrSourceChanged
+	}
 	return files, err
 }
 
-func (w *watchedTarget) remoteSnapshot(client *ssh.Client) (map[string]string, error) {
+// Return a digest on idle polls. Send the listing only when it changes.
+const remoteScan = `set -e
+list() {
+  find . -ignore_readdir_race -mindepth 1 -type d -printf '%P\0d\0' -o -printf '%P\0%y%T@:%s:%m\0'
+}
+hash=$(list | sha256sum)
+printf '%s\n' "$hash"
+if [ "$hash" != "$1" ]; then list; fi`
+
+func (w *preparedTarget) remoteSnapshot(client *ssh.Client) (files map[string]string, digest string, err error) {
 	session, err := client.NewSession()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	defer session.Close()
+	defer remote.Close(session)
 	session.Stderr = os.Stderr
-	command := "CDPATH='' cd " + remote.Path(w.target.Remote) +
-		` && flock -s . find . -mindepth 1 -type d -printf '%P\0d\0' -o -printf '%P\0%y%T@:%s:%m\0'`
+	path := remote.Path(w.target.Remote)
+	command := "if [ ! -e " + path + " ]; then exit 72; fi; CDPATH='' cd " + path +
+		" && flock -s . sh -c " + remote.Quote(remoteScan) + " ssync " + remote.Quote(w.digest)
 	out, err := session.Output(command)
-	if err != nil {
-		return nil, err
+	var exit *ssh.ExitError
+	if errors.As(err, &exit) && exit.ExitStatus() == 72 {
+		return nil, "", ErrSourceChanged
 	}
-	files := make(map[string]string)
-	for data := string(out); data != ""; {
+	if err != nil {
+		return nil, "", err
+	}
+	hash, listing, ok := bytes.Cut(out, []byte("\n"))
+	if !ok || len(hash) < 64 {
+		return nil, "", errors.New("invalid remote digest")
+	}
+	digest = string(hash)
+	if digest == w.digest {
+		return nil, digest, nil
+	}
+	// A file may change between the checksum and listing commands.
+	if fmt.Sprintf("%x  -", sha256.Sum256(listing)) != digest {
+		digest = ""
+	}
+	files = make(map[string]string)
+	for data := string(listing); data != ""; {
 		name, rest, ok := strings.Cut(data, "\x00")
 		stamp, tail, complete := strings.Cut(rest, "\x00")
 		if !ok || !complete || !fs.ValidPath(name) || name == "." {
-			return nil, errors.New("invalid remote file listing")
+			return nil, "", errors.New("invalid remote file listing")
 		}
 		if !w.dir.isExcluded(filepath.Join(w.dir.root, filepath.FromSlash(name))) {
 			files[name] = stamp
 		}
 		data = tail
 	}
-	return files, nil
+	return files, digest, nil
 }

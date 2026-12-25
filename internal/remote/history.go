@@ -22,7 +22,13 @@ func gitValue(args ...string) string {
 	return cmp.Or(strings.TrimSpace(string(out)), "-")
 }
 
-func RecordPush(client *ssh.Client, destination string, result error) (err error) {
+type Revision struct{ Branch, Commit string }
+
+func CurrentRevision() Revision {
+	return Revision{Branch: gitValue("branch", "--show-current"), Commit: gitValue("rev-parse", "--short", "HEAD")}
+}
+
+func (revision Revision) RecordPush(client *ssh.Client, destination string, result error) error {
 	project, err := os.Getwd()
 	if err != nil {
 		return err
@@ -37,8 +43,9 @@ func RecordPush(client *ssh.Client, destination string, result error) (err error
 	}
 	user := cmp.Or(os.Getenv("USERNAME"), os.Getenv("USER"), "-")
 	fields := []string{time.Now().UTC().Format(time.RFC3339), filepath.Base(project),
-		gitValue("branch", "--show-current"), gitValue("rev-parse", "--short", "HEAD"),
+		revision.Branch, revision.Commit,
 		user + "@" + host, destination, status}
+	// Select - keep each record on a single TSV line.
 	for i, field := range fields {
 		fields[i] = strings.Map(func(r rune) rune {
 			if r < 32 || r == 127 {
@@ -51,17 +58,17 @@ func RecordPush(client *ssh.Client, destination string, result error) (err error
 	if err != nil {
 		return err
 	}
-	defer CloseSession(session, &err)
+	defer Close(session)
 	session.Stdin = strings.NewReader(strings.Join(fields, "\t") + "\n")
 	return session.Run(`umask 077; mkdir -p "$HOME/.ssync" && exec 9>>"$HOME/.ssync/history.tsv" && flock -x 9 && cat >&9`)
 }
 
-func History(client *ssh.Client, limit int) (err error) {
+func History(client *ssh.Client, limit int) error {
 	session, err := client.NewSession()
 	if err != nil {
 		return err
 	}
-	defer CloseSession(session, &err)
+	defer Close(session)
 	out, err := session.Output(fmt.Sprintf(`file="$HOME/.ssync/history.tsv"; if test -f "$file"; then flock -s "$file" tail -n %d "$file"; fi`, limit))
 	if err != nil {
 		return err

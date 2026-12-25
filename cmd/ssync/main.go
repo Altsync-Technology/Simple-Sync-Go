@@ -12,20 +12,29 @@ import (
 	"strings"
 
 	"github.com/alecthomas/kong"
+
+	"github.com/Altsync-Technology/Simple-Sync-Go/internal/config"
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
-		if errors.Is(err, context.Canceled) {
-			os.Exit(130)
-		}
-		fmt.Fprintln(os.Stderr, "ssync:", err)
-		var exit interface{ ExitStatus() int }
-		if errors.As(err, &exit) && exit.ExitStatus() > 0 && exit.ExitStatus() < 256 {
-			os.Exit(exit.ExitStatus())
-		}
+	err := run(os.Args[1:])
+	if err == nil {
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		os.Exit(130)
+	}
+
+	fmt.Fprintln(os.Stderr, "ssync:", err)
+	var exit interface{ ExitStatus() int }
+	if !errors.As(err, &exit) {
 		os.Exit(1)
 	}
+	code := exit.ExitStatus()
+	if code < 1 || code > 255 {
+		os.Exit(1)
+	}
+	os.Exit(code)
 }
 
 func run(args []string) error {
@@ -34,9 +43,10 @@ func run(args []string) error {
 	if build, ok := debug.ReadBuildInfo(); ok && build.Main.Version != "" {
 		version = build.Main.Version
 	}
+	defaults := config.Default()
 	parser, err := kong.New(&cli, kong.Name("ssync"),
 		kong.Description("Transfer directories over SSH."),
-		kong.Vars{"version": version},
+		kong.Vars{"version": version, "sshPort": strconv.Itoa(defaults.Port), "keyPath": defaults.KeyPath, "knownHosts": defaults.KnownHostsPath},
 		kong.ValueMapper(&cli.Init.Port, kong.MapperFunc(decodePort)),
 		kong.WithHyphenPrefixedParameters(true))
 	if err != nil {
@@ -45,6 +55,7 @@ func run(args []string) error {
 	// The original init command reserves -h for the host.
 	parser.Model.HelpFlag.Short = '?'
 	flags := slices.Clone(parser.Model.Flags)
+	// Select - include command flags when resolving legacy aliases.
 	for _, command := range parser.Model.Children {
 		flags = append(flags, command.Flags...)
 	}

@@ -34,9 +34,9 @@ type CLI struct {
 }
 
 type ConfigOption struct {
-	explicit bool
-	Path     string `short:"P" xor:"config" help:"Config path or unique TOML prefix (default: ./sync.toml). Also accepts 'path <file>' after init or sync."`
-	File     string `short:"f" xor:"config" help:"Config path or unique TOML filename prefix."`
+	hasPath bool
+	Path    string `short:"P" xor:"config" help:"Config path or unique TOML prefix (default: ./sync.toml). Also accepts 'path <file>' after init or sync."`
+	File    string `short:"f" xor:"config" help:"Config path or unique TOML filename prefix."`
 }
 
 type InitCommand struct {
@@ -49,7 +49,7 @@ type TransferCommand struct {
 
 type ExecCommand struct {
 	NoKeepalive bool     `name:"no-keepalive" help:"Disable SSH keepalives and automatic reconnection."`
-	Args        []string `arg:"" passthrough:"" name:"command" help:"Alias or remote shell command, followed by optional arguments."`
+	Args        []string `arg:"" passthrough:"" name:"command" help:"Alias or remote shell command. Use -- before literal remote flags."`
 }
 
 func legacyArgs(args []string, flags ...*kong.Flag) []string {
@@ -76,16 +76,10 @@ func legacyArgs(args []string, flags ...*kong.Flag) []string {
 			out = append(out, command)
 			continue
 		}
-		if command == "exec" && !strings.HasPrefix(args[i], "-") {
-			rest := args[i:]
-			if j := slices.Index(rest, "--no-keepalive"); j >= 0 {
-				out = append(out, "--no-keepalive")
-				out = append(out, rest[:j]...)
-				rest = rest[j+1:]
-			}
-			return append(out, rest...)
+		if command == "exec" && (!strings.HasPrefix(args[i], "-") || args[i] == "--") {
+			return execArgs(out, args[i:])
 		}
-		key, value, inline := splitOption(args[i], command, flags)
+		key, value, isInline := splitOption(args[i], command, flags)
 		name := strings.TrimLeft(key, "-")
 		if name == "help" || name == "h" && command != "init" {
 			return append(out, "--help")
@@ -100,7 +94,7 @@ func legacyArgs(args []string, flags ...*kong.Flag) []string {
 			key = "--" + name
 		}
 		out = append(out, key)
-		if inline {
+		if isInline {
 			out = append(out, value)
 		} else if i+1 < len(args) {
 			i++
@@ -108,6 +102,38 @@ func legacyArgs(args []string, flags ...*kong.Flag) []string {
 		}
 	}
 	return out
+}
+
+func execArgs(out, args []string) []string {
+	var command []string
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		switch arg {
+		case "--":
+			return append(out, append(command, args...)...)
+		case "--no-keepalive":
+			out = append(out, arg)
+		case "-P", "--path", "-f", "--file":
+			if arg == "-f" && (len(args) == 0 || strings.HasPrefix(args[0], "-")) {
+				command = append(command, arg)
+				continue
+			}
+			if len(args) == 0 {
+				return append(out, arg)
+			}
+			out = append(out, arg, args[0])
+			args = args[1:]
+		default:
+			key, value, hasValue := strings.Cut(arg, "=")
+			if hasValue && slices.Contains([]string{"--path", "--file", "-P", "-f"}, key) {
+				out = append(out, key, value)
+				continue
+			}
+			command = append(command, arg)
+		}
+	}
+	return append(out, command...)
 }
 
 func splitOption(arg, command string, flags []*kong.Flag) (string, string, bool) {
@@ -118,10 +144,10 @@ func splitOption(arg, command string, flags []*kong.Flag) (string, string, bool)
 	key := arg[:end]
 	// Keep registered aliases such as -pd intact when splitting -Pfile or -p2222.
 	if len(key) > 2 && key[0] == '-' && key[1] != '-' && (command == "init" || key[1] == 'P') {
-		known := slices.ContainsFunc(flags, func(flag *kong.Flag) bool {
+		isKnown := slices.ContainsFunc(flags, func(flag *kong.Flag) bool {
 			return flag.Name == key[1:] || slices.Contains(flag.Aliases, key[1:])
 		})
-		if !known {
+		if !isKnown {
 			return arg[:2], arg[2:], true
 		}
 	}
@@ -132,7 +158,7 @@ func splitOption(arg, command string, flags []*kong.Flag) (string, string, bool)
 }
 
 func (opt *ConfigOption) AfterApply() error {
-	opt.explicit = opt.File != "" || opt.Path != ""
+	opt.hasPath = opt.File != "" || opt.Path != ""
 	if opt.File != "" {
 		opt.Path = opt.File
 	}
@@ -141,8 +167,8 @@ func (opt *ConfigOption) AfterApply() error {
 	return err
 }
 
-func (cmd TransferCommand) Run(ctx *kong.Context, opt *ConfigOption) error {
-	command := ctx.Command()
+func (cmd TransferCommand) Run(cli *kong.Context, opt *ConfigOption) error {
+	command := cli.Command()
 	if command == "sync" {
 		fmt.Fprintln(os.Stderr, "Warning: 'ssync sync' is deprecated. Use 'ssync push' instead.")
 		command = "push"
@@ -151,7 +177,9 @@ func (cmd TransferCommand) Run(ctx *kong.Context, opt *ConfigOption) error {
 	if err != nil {
 		return err
 	}
-	if err := cmd.Transfer(command, file.FullPath(), file.Value, bufio.NewScanner(os.Stdin)); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := cmd.Transfer(ctx, command, file.FullPath(), file.Value, bufio.NewScanner(os.Stdin)); err != nil {
 		return err
 	}
 	fmt.Println("Done.")
@@ -178,19 +206,15 @@ func (cmd ExecCommand) resolve(cfg config.SyncConfig) (string, error) {
 }
 
 func (cmd ExecCommand) Run(opt *ConfigOption) error {
-	file, err := config.File(opt.Path).Open()
+	cfg, err := opt.load()
 	if err != nil {
 		return err
 	}
-	config := file.Value
-	if err := config.ValidateSSH(); err != nil {
-		return err
-	}
-	command, err := cmd.resolve(config)
+	command, err := cmd.resolve(cfg)
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return remote.Execute(ctx, config, command, cmd.NoKeepalive)
+	return remote.Execute(ctx, cfg, command, cmd.NoKeepalive)
 }

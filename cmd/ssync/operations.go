@@ -51,7 +51,7 @@ func (SetCommand) Help() string    { return config.FieldsHelp() }
 
 func (cmd SetCommand) Run(opt *ConfigOption) error {
 	path := opt.Path
-	if cmd.From != "" && !opt.explicit {
+	if cmd.From != "" && !opt.hasPath {
 		path = ""
 	}
 	return config.Set(path, cmd.Key, cmd.Value, cmd.From, cmd.DryRun)
@@ -65,17 +65,17 @@ func (opt ConfigOption) load() (config.SyncConfig, error) {
 	return file.Value, file.Value.ValidateSSH()
 }
 
-func (opt ConfigOption) connect(cfg config.SyncConfig, run func(*ssh.Client) error) error {
+func (opt ConfigOption) connect(cfg config.SyncConfig, runFn func(*ssh.Client) error) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	client, err := remote.Connect(ctx, cfg, bufio.NewScanner(os.Stdin))
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-	cancel := context.AfterFunc(ctx, func() { client.Close() })
+	defer remote.Close(client)
+	cancel := context.AfterFunc(ctx, func() { remote.Close(client) })
 	defer cancel()
-	err = run(client)
+	err = runFn(client)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

@@ -93,3 +93,20 @@ func TestPullFailure(t *testing.T) {
 		t.Fatal("staging directory left behind")
 	}
 }
+
+func TestPullPreservesOtherProfile(t *testing.T) {
+	dir := LocalDir{root: t.TempDir()}
+	profile := filepath.Join(dir.root, "production.toml")
+	const before = "host = 'example.org'\nusername = 'deploy'\n"
+	if err := os.WriteFile(profile, []byte(before), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data := testTAR(t, "production.toml")
+	if err := dir.receive(bytes.NewReader(data), func() error { return nil }, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(profile)
+	if err != nil || string(got) != before {
+		t.Fatalf("profile overwritten: %v", err)
+	}
+}

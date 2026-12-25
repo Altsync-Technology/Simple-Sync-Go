@@ -18,8 +18,8 @@ type Tunnel struct {
 }
 
 func ParseTunnel(spec string) (Tunnel, error) {
-	local, destination, split := strings.Cut(spec, ":")
-	if !split {
+	local, destination, hasDestination := strings.Cut(spec, ":")
+	if !hasDestination {
 		destination = local
 	}
 	host, port := "127.0.0.1", destination
@@ -46,8 +46,12 @@ func (t Tunnel) Run(client *ssh.Client) error {
 	}
 	defer listener.Close()
 	go func() {
-		client.Wait()
-		listener.Close()
+		if err := client.Wait(); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
+			fmt.Fprintln(os.Stderr, "Tunnel connection:", err)
+		}
+		if err := listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			fmt.Fprintln(os.Stderr, "Tunnel listener:", err)
+		}
 	}()
 	fmt.Printf("Forwarding %s to %s over SSH. Press Ctrl+C to stop.\n", t.Local, t.Remote)
 	for {
@@ -67,11 +71,31 @@ func (t Tunnel) forward(client *ssh.Client, conn net.Conn) {
 		return
 	}
 	defer dest.Close()
-	go func() {
-		io.Copy(dest, conn)
-		if writer, ok := dest.(interface{ CloseWrite() error }); ok {
-			writer.CloseWrite()
+	if err := forwardTCP(conn, dest); err != nil {
+		fmt.Fprintln(os.Stderr, "Tunnel transfer:", err)
+	}
+}
+
+func forwardTCP(conn, dest net.Conn) error {
+	done := make(chan error, 2)
+	copyFn := func(dst, src net.Conn) {
+		_, err := io.Copy(dst, src)
+		if writer, ok := dst.(interface{ CloseWrite() error }); ok && err == nil {
+			err = writer.CloseWrite()
 		}
-	}()
-	io.Copy(conn, dest)
+		done <- err
+	}
+	go copyFn(dest, conn)
+	go copyFn(conn, dest)
+	for range 2 {
+		err := <-done
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }

@@ -11,38 +11,43 @@ import (
 
 func CheckLocal(cfg config.SyncConfig) error {
 	var failures []error
-	check := func(name string, directory bool) {
-		path, err := local.Path(name)
-		if err == nil {
-			var info os.FileInfo
-			info, err = os.Lstat(path)
-			if err == nil && ((directory && !info.IsDir()) || (!directory && !info.Mode().IsRegular())) {
-				err = fmt.Errorf("unexpected file type at %s", path)
-			}
-		}
-		if err == nil {
-			var f *os.File
-			f, err = os.Open(path)
-			if err == nil {
-				err = f.Close()
-			}
-		}
-		if err != nil {
+	checkFn := func(name string, isDirectory bool) {
+		if err := checkLocalPath(name, isDirectory); err != nil {
 			failures = append(failures, fmt.Errorf("[FAIL] Local %s: %w", name, err))
 			return
 		}
-		fmt.Println("[OK] Local read:", path)
+		fmt.Println("[OK] Local read:", name)
 	}
 	if cfg.Password == "" {
-		check(cfg.KeyPath, false)
+		checkFn(cfg.KeyPath, false)
 	}
-	if len(cfg.Targets) > 0 {
-		if err := cfg.Validate(); err != nil {
-			failures = append(failures, err)
-		}
+	if err := cfg.Validate(); len(cfg.Targets) > 0 && err != nil {
+		failures = append(failures, err)
 	}
 	for _, target := range cfg.Targets {
-		check(target.Local, true)
+		checkFn(target.Local, true)
 	}
 	return errors.Join(failures...)
+}
+
+func checkLocalPath(name string, isDirectory bool) error {
+	path, err := local.Path(name)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if isDirectory && !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", path)
+	}
+	if !isDirectory && !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }

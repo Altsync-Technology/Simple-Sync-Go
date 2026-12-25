@@ -16,9 +16,42 @@ import (
 )
 
 func Execute(ctx context.Context, cfg config.SyncConfig, command string, noKeepalive bool) error {
-	input := bufio.NewScanner(os.Stdin)
+	return Run(ctx, cfg, noKeepalive, func(ctx context.Context, client *ssh.Client) error {
+		session, err := client.NewSession()
+		if err != nil {
+			return err
+		}
+		defer Close(session)
+		session.Stdout, session.Stderr = os.Stdout, os.Stderr
+		stop := context.AfterFunc(ctx, func() {
+			if err := session.Signal(ssh.SIGINT); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+				fmt.Fprintln(os.Stderr, "Interrupting remote command:", err)
+			}
+		})
+		defer stop()
+		return session.Run(command)
+	})
+}
+
+func Disconnected(err error) bool {
+	var op *net.OpError
+	var dns *net.DNSError
+	var missing *ssh.ExitMissingError
+	var exit *ssh.ExitError
+	var path *os.PathError
+	if errors.As(err, &exit) || errors.As(err, &path) {
+		return false
+	}
+	return errors.As(err, &op) || errors.As(err, &dns) || errors.As(err, &missing) ||
+		errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed)
+}
+
+func Run(ctx context.Context, cfg config.SyncConfig, noKeepalive bool, runFn func(context.Context, *ssh.Client) error) error {
 	for {
-		err := execute(ctx, cfg, input, command, noKeepalive)
+		client, err := Connect(ctx, cfg, bufio.NewScanner(os.Stdin))
+		if err == nil {
+			err = runConnected(ctx, client, noKeepalive, runFn)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -34,58 +67,42 @@ func Execute(ctx context.Context, cfg config.SyncConfig, command string, noKeepa
 	}
 }
 
-func Disconnected(err error) bool {
-	var network net.Error
-	var missing *ssh.ExitMissingError
-	return errors.As(err, &network) || errors.As(err, &missing) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed)
+func runConnected(parent context.Context, client *ssh.Client, noKeepalive bool, runFn func(context.Context, *ssh.Client) error) error {
+	defer Close(client)
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	stop := context.AfterFunc(ctx, func() { Close(client) })
+	defer stop()
+	if !noKeepalive {
+		go keepalive(ctx, client, cancel)
+	}
+	err := runFn(ctx, client)
+	// A completed remote command must never be replayed.
+	var exit *ssh.ExitError
+	if err == nil || errors.As(err, &exit) {
+		return err
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	return err
 }
 
-func execute(ctx context.Context, cfg config.SyncConfig, input *bufio.Scanner, command string, noKeepalive bool) error {
-	client, err := Connect(ctx, cfg, input)
-	if err != nil {
-		return err
-	}
-	// A cleanup error must never replay a command that already returned an exit status.
-	defer client.Close()
-	stop := context.AfterFunc(ctx, func() { client.Close() })
-	defer stop()
-	session, err := client.NewSession()
-	if err != nil {
-		return err
-	}
-	stop()
-	session.Stdout, session.Stderr = os.Stdout, os.Stderr
-	done := make(chan error, 1)
-	go func() { done <- session.Run(command) }()
-	var ticks <-chan time.Time
-	if !noKeepalive {
-		ticker := time.NewTicker(10 * time.Second)
-		defer ticker.Stop()
-		ticks = ticker.C
-	}
-	var reply chan error
+func keepalive(ctx context.Context, client *ssh.Client, cancel context.CancelCauseFunc) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
 	for {
 		select {
-		case err := <-done:
-			return err
 		case <-ctx.Done():
-			time.AfterFunc(time.Second, func() { client.Close() })
-			return errors.Join(ctx.Err(), session.Signal(ssh.SIGINT))
-		case <-ticks:
-			if reply != nil {
-				return fmt.Errorf("SSH keepalive: %w", os.ErrDeadlineExceeded)
-			}
-			reply = make(chan error, 1)
-			go func(ch chan error) {
-				_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-				ch <- err
-			}(reply)
-		case err := <-reply:
+			return
+		case <-ticker.C:
+			timer := time.AfterFunc(10*time.Second, func() { cancel(fmt.Errorf("SSH keepalive: %w", os.ErrDeadlineExceeded)) })
+			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+			timer.Stop()
 			if err != nil {
-				return err
+				cancel(err)
+				return
 			}
-			reply = nil
 		}
 	}
 }

@@ -32,20 +32,19 @@ func (target *Target) UnmarshalTOML(value any) error {
 		"local": &target.Local, "remote": &target.Remote,
 		"after_push": &target.AfterPush, "after_pull": &target.AfterPull,
 	} {
-		raw, found := fields[name]
-		if old := legacyKeys[name]; !found && old != "" {
-			raw, found = fields[old]
-			if found && old == "after_sync" {
-				target.LegacyHook = true
-			}
+		raw, hasField := fields[name]
+		if old := legacyKeys[name]; !hasField && old != "" {
+			raw, hasField = fields[old]
+			target.LegacyHook = target.LegacyHook || hasField && old == "after_sync"
 		}
-		if found {
-			text, ok := raw.(string)
-			if !ok {
-				return fmt.Errorf("target %s must be a string", name)
-			}
-			*field = text
+		if !hasField {
+			continue
 		}
+		text, ok := raw.(string)
+		if !ok {
+			return fmt.Errorf("target %s must be a string", name)
+		}
+		*field = text
 	}
 	return nil
 }

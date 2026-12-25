@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -16,49 +17,75 @@ import (
 	"github.com/Altsync-Technology/Simple-Sync-Go/internal/remote"
 )
 
+type preparedTarget struct {
+	target   config.Target
+	dir      LocalDir
+	previous map[string]string
+	digest   string
+}
+
 type Options struct {
 	Target      string `help:"Select a target by local directory name or configured local path."`
 	DryRun      bool   `help:"Preview directories and hooks without connecting or changing files."`
 	NoOverwrite bool   `help:"Keep existing files at the destination."`
 }
 
-func (cmd Options) Transfer(command, filename string, cfg config.SyncConfig, input *bufio.Scanner) (err error) {
+func (cmd Options) prepare(filename string, cfg config.SyncConfig) ([]preparedTarget, error) {
 	if err := cfg.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	targets, err := cfg.SelectTargets(cmd.Target)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if slices.ContainsFunc(targets, func(t config.Target) bool { return t.LegacyHook }) {
 		fmt.Fprintln(os.Stderr, "Warning: 'after_sync' is deprecated. Use 'after_push' instead.")
 	}
-	if cmd.DryRun {
-		for _, target := range targets {
-			cmd.preview(target, command, cfg.Host)
-		}
-		return nil
-	}
-
 	excluded, err := exclusions(filename, cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	client, err := remote.Connect(context.Background(), cfg, input)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, client.Close()) }()
-
-	// A hook may prepare the next target.
+	var prepared []preparedTarget
+	// Select - resolve target paths once, before opening SSH.
 	for _, target := range targets {
 		root, err := local.Path(target.Local)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		dir := LocalDir{root: root, excluded: excluded}
-		if err := dir.transfer(client, input, target, command, cmd.NoOverwrite); err != nil {
-			return fmt.Errorf("%s %q and %q: %w", command, root, target.Remote, err)
+		prepared = append(prepared, preparedTarget{target: target, dir: LocalDir{root: root, excluded: excluded}})
+	}
+	return prepared, nil
+}
+
+func (cmd Options) Transfer(ctx context.Context, command, filename string, cfg config.SyncConfig, input *bufio.Scanner) error {
+	targets, err := cmd.prepare(filename, cfg)
+	if err != nil {
+		return err
+	}
+	if cmd.DryRun {
+		for _, item := range targets {
+			cmd.preview(item.target, command, cfg.Host)
+		}
+		return nil
+	}
+	client, err := remote.Connect(ctx, cfg, input)
+	if err != nil {
+		return err
+	}
+	defer remote.Close(client)
+	stop := context.AfterFunc(ctx, func() { remote.Close(client) })
+	defer stop()
+	var revision remote.Revision
+	if command == "push" {
+		revision = remote.CurrentRevision()
+	}
+	for _, item := range targets {
+		err := item.dir.transfer(ctx, client, input, item.target, command, cmd.NoOverwrite, revision)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return fmt.Errorf("%s %q and %q: %w", command, item.dir.root, item.target.Remote, err)
 		}
 	}
 	return nil
@@ -96,7 +123,7 @@ func (cmd Options) preview(target config.Target, command, host string) {
 	}
 }
 
-func (dir LocalDir) transfer(client *ssh.Client, input *bufio.Scanner, target config.Target, command string, noOverwrite bool) (err error) {
+func (dir LocalDir) transfer(ctx context.Context, client *ssh.Client, input *bufio.Scanner, target config.Target, command string, noOverwrite bool, revision remote.Revision) error {
 	if command == "pull" {
 		if err := os.MkdirAll(dir.root, 0755); err != nil {
 			return err
@@ -117,21 +144,21 @@ func (dir LocalDir) transfer(client *ssh.Client, input *bufio.Scanner, target co
 	if err != nil {
 		return err
 	}
+	lockFn := lock.TryRLockContext
 	if command == "pull" {
-		err = lock.Lock()
-	} else {
-		err = lock.RLock()
+		lockFn = lock.TryLockContext
 	}
+	_, err = lockFn(ctx, 100*time.Millisecond)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, lock.Close()) }()
 	dir.excluded = append(dir.excluded, lock.Path())
 	if command == "pull" {
-		return dir.pull(client, target, noOverwrite)
+		return dir.pull(ctx, client, target, noOverwrite)
 	}
-	err = dir.push(client, input, target, noOverwrite)
-	if logErr := remote.RecordPush(client, target.Remote, err); logErr != nil {
+	err = dir.push(ctx, client, input, target, noOverwrite)
+	if logErr := revision.RecordPush(client, target.Remote, err); logErr != nil {
 		fmt.Fprintln(os.Stderr, "Warning: could not record deployment:", logErr)
 	}
 	return err

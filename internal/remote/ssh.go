@@ -20,7 +20,7 @@ import (
 )
 
 func Connect(ctx context.Context, cfg config.SyncConfig, input *bufio.Scanner) (*ssh.Client, error) {
-	verifyHost, err := hostKeyCallback(cfg.KnownHostsPath, input)
+	verifyHost, err := hostKeyCallback(ctx, cfg.KnownHostsPath, input)
 	if err != nil {
 		return nil, fmt.Errorf("load known_hosts: %w", err)
 	}
@@ -77,7 +77,7 @@ func loadSigners(cfg config.SyncConfig) ([]ssh.Signer, error) {
 	return []ssh.Signer{signer}, nil
 }
 
-func hostKeyCallback(name string, input *bufio.Scanner) (ssh.HostKeyCallback, error) {
+func hostKeyCallback(ctx context.Context, name string, input *bufio.Scanner) (ssh.HostKeyCallback, error) {
 	path, err := local.Path(name)
 	if err != nil {
 		return nil, err
@@ -102,7 +102,7 @@ func hostKeyCallback(name string, input *bufio.Scanner) (ssh.HostKeyCallback, er
 		}
 		question := fmt.Sprintf("Unknown host %s. Save %s key with fingerprint %s?",
 			address, key.Type(), fingerprint)
-		if err := Confirm(input, question); err != nil {
+		if err := Confirm(ctx, input, question); err != nil {
 			return err
 		}
 		return appendHostKey(path, address, key)
@@ -123,13 +123,20 @@ func appendHostKey(path, address string, key ssh.PublicKey) error {
 	return errors.Join(err, file.Close())
 }
 
-func Confirm(input *bufio.Scanner, question string) error {
+func Confirm(ctx context.Context, input *bufio.Scanner, question string) error {
 	fmt.Fprintf(os.Stderr, "%s (y/n) ", question)
-	if !input.Scan() {
-		if err := input.Err(); err != nil {
-			return fmt.Errorf("read confirmation: %w", err)
+	answer := make(chan bool, 1)
+	go func() { answer <- input.Scan() }()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case ok := <-answer:
+		if !ok && input.Err() != nil {
+			return fmt.Errorf("read confirmation: %w", input.Err())
 		}
-		return errors.New("no confirmation received")
+		if !ok {
+			return errors.New("no confirmation received")
+		}
 	}
 	if !strings.EqualFold(strings.TrimSpace(input.Text()), "y") {
 		return errors.New("sync cancelled")

@@ -85,3 +85,37 @@ func TestUploadFailure(t *testing.T) {
 		t.Error("expected write error")
 	}
 }
+
+func TestOnlyChangedFilesAndNoProfiles(t *testing.T) {
+	root := t.TempDir()
+	source := LocalDir{root: root, changed: map[string]bool{}}
+	for name, data := range map[string]string{
+		"ssh.toml":               "host='h'\nusername='u'\npassword='test'",
+		"legacy.toml":            "host='h'\n[[targets]]\nfrom='.'\nto='/tmp'",
+		"app.toml":               "host='h'\n[commands]\nbuild='compile'",
+		"old.txt":                "unchanged",
+		"profile.toml-123.aftmp": "temporary",
+	} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name != "old.txt" {
+			source.changed[path] = true
+		}
+	}
+	var buf bytes.Buffer
+	if err := source.writeZIP(&buf); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archive.File) != 1 || archive.File[0].Name != "app.toml" {
+		for _, entry := range archive.File {
+			t.Log(entry.Name)
+		}
+		t.Fatal("unexpected ZIP contents")
+	}
+}

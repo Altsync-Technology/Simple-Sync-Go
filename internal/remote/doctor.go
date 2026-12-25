@@ -21,7 +21,7 @@ check() {
         failed=1
     fi
 }
-for tool in sh tar unzip flock mktemp cat tail rm mkdir find; do
+for tool in sh tar unzip flock mktemp cat tail rm mkdir find sha256sum; do
     check "Remote tool: $tool" command -v "$tool"
 done
 check "Writable remote temporary directory" test -w /tmp
@@ -39,14 +39,15 @@ for dir do
 done
 exit "$failed"`
 
-func CheckServer(client *ssh.Client, cfg config.SyncConfig) (err error) {
+func CheckServer(client *ssh.Client, cfg config.SyncConfig) error {
 	session, err := client.NewSession()
 	if err != nil {
 		return err
 	}
-	defer CloseSession(session, &err)
+	defer Close(session)
 	session.Stdout, session.Stderr = os.Stdout, os.Stderr
 	args := []string{"sh -c", Quote(checks), "ssync"}
+	// Select - pass remote paths as shell arguments.
 	for _, target := range cfg.Targets {
 		args = append(args, Path(target.Remote))
 	}

@@ -32,17 +32,17 @@ logs = "echo old.example"
 			t.Fatal(err)
 		}
 	}
-	const unrelated = "host = 'old.example'\n[other]\n"
+	const unrelated = "host = 'old.example'\n[commands]\nbuild = 'other'\n"
 	if err := os.WriteFile("unrelated.toml", []byte(unrelated), 0600); err != nil {
 		t.Fatal(err)
 	}
-	set := func(args ...string) {
+	setFn := func(args ...string) {
 		t.Helper()
 		if err := run(append([]string{"config", "set"}, args...)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	check := func(name, host string, port int) {
+	checkFn := func(name, host string, port int) {
 		t.Helper()
 		file, err := config.File(name).Open()
 		if err != nil {
@@ -56,20 +56,20 @@ logs = "echo old.example"
 			t.Fatal("comment lost")
 		}
 	}
-	set("host", "default.example")
-	check("sync.toml", "default.example", 22)
-	check("pet.toml", "old.example", 22)
+	setFn("host", "default.example")
+	checkFn("sync.toml", "default.example", 22)
+	checkFn("pet.toml", "old.example", 22)
 	if err := run([]string{"config", "set", "host", "bad", "-P", "p"}); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("expected ambiguous prefix: %v", err)
 	}
-	set("port", "2222", "-P", "pe")
-	check("pet.toml", "old.example", 2222)
-	set("host", "new.example", "--from", "old.example", "--dry-run")
-	check("pig.toml", "old.example", 22)
-	set("host", "new.example", "--from", "old.example")
-	check("pet.toml", "new.example", 2222)
-	check("pig.toml", "new.example", 22)
-	check("sync.toml", "default.example", 22)
+	setFn("port", "2222", "-P", "pe")
+	checkFn("pet.toml", "old.example", 2222)
+	setFn("host", "new.example", "--from", "old.example", "--dry-run")
+	checkFn("pig.toml", "old.example", 22)
+	setFn("host", "new.example", "--from", "old.example")
+	checkFn("pet.toml", "new.example", 2222)
+	checkFn("pig.toml", "new.example", 22)
+	checkFn("sync.toml", "default.example", 22)
 	for _, key := range []string{"targets", "invalid", "port"} {
 		if err := run([]string{"config", "set", key, "70000"}); err == nil {
 			t.Errorf("accepted invalid setting %s", key)
@@ -77,5 +77,52 @@ logs = "echo old.example"
 	}
 	if data, err := os.ReadFile("unrelated.toml"); err != nil || string(data) != unrelated {
 		t.Fatal("modified unrelated TOML")
+	}
+}
+
+func TestBatchPreflight(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for name, data := range map[string]string{"a.toml": "host='a'\nusername='user'", "z.toml": "host='a'\nport = ["} {
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"config", "set", "host", "b", "--from", "a"}
+	if err := run(args); err == nil || !strings.Contains(err.Error(), "z.toml") {
+		t.Fatalf("invalid TOML: %v", err)
+	}
+	file, err := config.File("a.toml").Open()
+	if err != nil || file.Value.Host != "a" {
+		t.Fatal("partial migration", err)
+	}
+	if err := os.Remove("z.toml"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Reload(); err != nil || file.Value.Host != "b" {
+		t.Fatal("SSH-only config skipped", err)
+	}
+	for _, key := range []string{"known_hosts_path", "key_path", "username", "host"} {
+		if err := run([]string{"config", "set", key, "", "-P", "a.toml"}); err == nil {
+			t.Errorf("cleared %s", key)
+		}
+	}
+}
+
+func TestExecConfigArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"exec", "logs", "-P", "pet.toml"},
+		{"exec", "logs", "--path=pet.toml"},
+		{"exec", "-P", "pet.toml", "logs"},
+	} {
+		got := legacyArgs(args)
+		if strings.Join(got, " ") != "exec -P pet.toml logs" && strings.Join(got, " ") != "exec --path pet.toml logs" {
+			t.Errorf("unexpected arguments: %q", got)
+		}
+	}
+	if got := legacyArgs([]string{"exec", "logs", "--", "-P", "remote", "--no-keepalive"}); strings.Join(got, " ") != "exec logs -P remote --no-keepalive" {
+		t.Fatal(got)
 	}
 }
