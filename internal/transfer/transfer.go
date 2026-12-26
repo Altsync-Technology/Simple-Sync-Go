@@ -123,7 +123,7 @@ func (cmd Options) preview(target config.Target, command, host string) {
 	}
 }
 
-func (dir LocalDir) transfer(ctx context.Context, client *ssh.Client, input *bufio.Scanner, target config.Target, command string, noOverwrite bool, revision remote.Revision) error {
+func (dir LocalDir) transfer(ctx context.Context, client *ssh.Client, input *bufio.Scanner, target config.Target, command string, noOverwrite bool, revision remote.Revision) (err error) {
 	if command == "pull" {
 		if err := os.MkdirAll(dir.root, 0755); err != nil {
 			return err
@@ -158,6 +158,9 @@ func (dir LocalDir) transfer(ctx context.Context, client *ssh.Client, input *buf
 		return dir.pull(ctx, client, target, noOverwrite)
 	}
 	err = dir.push(ctx, client, input, target, noOverwrite)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if logErr := revision.RecordPush(client, target.Remote, err); logErr != nil {
 		fmt.Fprintln(os.Stderr, "Warning: could not record deployment:", logErr)
 	}

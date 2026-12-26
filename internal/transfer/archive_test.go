@@ -43,7 +43,7 @@ func TestConcurrentArchives(t *testing.T) {
 func checkZIP(t *testing.T, source LocalDir, want string) {
 	t.Helper()
 	var output bytes.Buffer
-	if err := source.writeZIP(&output); err != nil {
+	if err := source.writeZIP(&output, nil); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := zip.NewReader(bytes.NewReader(output.Bytes()), int64(output.Len()))
@@ -81,7 +81,7 @@ func TestUploadFailure(t *testing.T) {
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := source.writeZIP(writer); !errors.Is(err, io.ErrClosedPipe) {
+	if err := source.writeZIP(writer, nil); !errors.Is(err, io.ErrClosedPipe) {
 		t.Error("expected write error")
 	}
 }
@@ -105,7 +105,7 @@ func TestOnlyChangedFilesAndNoProfiles(t *testing.T) {
 		}
 	}
 	var buf bytes.Buffer
-	if err := source.writeZIP(&buf); err != nil {
+	if err := source.writeZIP(&buf, nil); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))

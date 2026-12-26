@@ -21,10 +21,14 @@ check() {
         failed=1
     fi
 }
-for tool in sh tar unzip flock mktemp cat tail rm mkdir find sha256sum; do
+for tool in sh tar unzip flock mktemp cat tail rm mkdir find wc sha256sum; do
     check "Remote tool: $tool" command -v "$tool"
 done
-check "Writable remote temporary directory" test -w /tmp
+cache="$HOME/.ssync/uploads"
+if [ ! -e "$cache" ]; then cache="$HOME/.ssync"; fi
+if [ ! -e "$cache" ]; then cache="$HOME"; fi
+check "Upload cache directory: $cache" test -d "$cache"
+check "Writable upload cache: $cache" test -w "$cache"
 if docker compose version >/dev/null 2>&1; then
     echo '[OK] Docker Compose'
 else

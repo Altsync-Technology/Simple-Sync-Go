@@ -16,7 +16,7 @@ go build -trimpath -o .\bin\ssync.exe ./cmd/ssync
 
 Go downloads the dependencies during the build. Add the `bin` directory to your PATH. The executable runs on its own.
 
-The server needs an SSH shell. Both transfer directions use `flock`. Uploads require `unzip`, `mktemp`, `cat`, `tail`, `rm`, `mkdir`, and write access to `/tmp` and the target directory. Downloads require `tar` and read access to the remote directory.
+The server needs an SSH shell. Both transfer directions use `flock`. Uploads require `unzip`, `mktemp`, `cat`, `tail`, `rm`, `mkdir`, `wc`, `sha256sum`, and write access to `~/.ssync/uploads` and the target directory. Downloads require `tar` and read access to the remote directory.
 
 ## Usage
 
@@ -96,7 +96,13 @@ Each `[[targets]]` entry pairs a local and remote directory. `push` uploads the 
 
 By default, both commands process all targets in order, replace matching files, and keep unrelated files. Use `--target` with a unique local directory name or its configured path. Use `--no-overwrite` to keep existing files. Use `--dry-run` to preview the selected directories and commands offline. The preview does not compare individual files.
 
-Uploads stream a ZIP archive over SSH and use separate temporary files on the server. Simple Sync asks before creating a missing remote directory. Downloads stream a tar archive into a temporary directory under the local destination. Existing files are updated only after the remote archive command succeeds. A failure during the final merge or a hook can leave changes in place.
+Uploads stream a ZIP archive over SSH. Simple Sync asks before creating a missing remote directory. The progress percentage tracks the selected source bytes. `Sent` shows the compressed ZIP data sent during this attempt. Sizes use decimal MB (1,000,000 bytes) and comma separators.
+
+Press Ctrl+C to cancel. Run the same `push` or legacy `sync` command again to resume. Each concurrent upload uses a separate locked file under `~/.ssync/uploads` on the server. Simple Sync rebuilds the ZIP stream locally and checks the SHA-256 digest of the saved prefix. If it matches, only the remaining bytes are sent. Otherwise the upload starts over. Completed uploads remove their temporary files. Abandoned partial uploads occupy space until resumed or removed. Only remove partial files when no uploads are running.
+
+`watch --push` can resume a pending batch after reconnecting. Starting a new watch takes a fresh baseline. Use `push` to send existing changes after stopping a watch. Cancellation cannot undo extraction or a hook that has already started.
+
+Downloads stream a tar archive into a temporary directory under the local destination. Existing files are updated only after the remote archive command succeeds. A failure during the final merge or a hook can leave changes in place.
 
 Transfers skip the active config, its private key and known hosts file, and other TOML profiles identified by the fields above. Keep credentials outside transfer directories. Use regular files and directories. Archive links and special files are unsupported. Concurrent readers share a directory lock. Writers hold an exclusive lock through the corresponding hook.
 
